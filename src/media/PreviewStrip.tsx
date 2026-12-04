@@ -38,15 +38,25 @@ export function useMediaPreview(media: Media) {
   }, [id, importing, revision]);
   return preview;
 }
-export function PreviewStrip({ media, width, inS = 0, outS = media.duration }: { media: Media; width: number; inS?: number; outS?: number }) {
+/**
+ * Thumbnails across `width` pixels. With `visible` (pixels from the strip's left edge), only the
+ * thumbnails inside that stretch are drawn, so a strip zoomed to tens of thousands of pixels stays cheap.
+ */
+export function PreviewStrip({ media, width, inS = 0, outS = media.duration, visible }: { media: Media; width: number; inS?: number; outS?: number; visible?: { from: number; to: number } }) {
   const preview = useMediaPreview(media);
   const n = Math.max(1, Math.ceil(width / 70));
-  return <span className="strip" aria-hidden="true">{preview?.thumbnails.length ? Array.from({ length: n }, (_, i) => {
+  const w = width / n;
+  const first = visible ? Math.max(0, Math.min(n, Math.floor(visible.from / w))) : 0;
+  const last = visible ? Math.max(first, Math.min(n, Math.ceil(visible.to / w))) : n;
+  return <span className="strip" aria-hidden="true" style={first ? { paddingLeft: first * w } : undefined}>{preview?.thumbnails.length ? Array.from({ length: last - first }, (_, j) => {
+    const i = first + j;
     const time = inS + (outS - inS) * i / n;
     // Thumbnails of an animation span one loop.
     const at = media.animation ? loopTime(time, media.animation) / media.animation : time / media.duration;
     const index = Math.min(preview.thumbnails.length - 1, Math.max(0, Math.floor(at * preview.thumbnails.length)));
-    return <img key={i} src={preview.thumbnails[index]} alt="" style={{ height: '100%', width: `${100 / n}%`, objectFit: 'cover', flex: '1 1 0', minWidth: 0 }} />;
+    return <img key={i} src={preview.thumbnails[index]} alt="" style={visible
+      ? { height: '100%', width: w, objectFit: 'cover', flex: 'none' }
+      : { height: '100%', width: `${100 / n}%`, objectFit: 'cover', flex: '1 1 0', minWidth: 0 }} />;
   }) : null}</span>;
 }
 

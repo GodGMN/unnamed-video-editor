@@ -2,7 +2,7 @@ import { useT } from '../i18n';
 import { t as translate, formatNumber } from '../i18n/core';
 import { PreviewStrip, useMediaPreview } from '../media/PreviewStrip';
 import type { DragEvent, KeyboardEvent, MouseEvent, PointerEvent } from 'react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { DEFAULT_TRANSITION, GAIN_MAX_DB, GAIN_MIN_DB, MIN_SPLIT_PIECE, MISSING_MEDIA, PPS, STILL_DURATION, TRANSITION_NAMES, acceptsMedia, audioFor, canRemoveTrack, clipKind, curveName, dbToFader, dbToGain, faderToDb, fmtDb, edgeTargets, findClip, findMediaClip, isLinked, isMediaClip, movingGroup, partnersOf, pickedPair, removeTrack as removeTrackModel, clipDuration, clipEnd, clipSpeed, toTimeline, mediaDropStart, snapClipStart, snapEdge, trimClipEdge } from '../editor/model';
 import type { AudioClip, Clip, ClipKind, Fades, ClipSelection, MediaClip, Project, TextClip, TransitionType, Track, VideoClip } from '../editor/model';
 import type { Editor } from '../editor/useProject';
@@ -37,6 +37,14 @@ const pad = (n: number) => String(n).padStart(2, '0');
 /** mm:ss, or h:mm:ss on a timeline an hour or longer. */
 const tickLabel = (s: number, hours: boolean) =>
   hours ? `${Math.floor(s / 3600)}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}` : `${pad(Math.floor(s / 60))}:${pad(s % 60)}`;
+
+/** Smallest scroll step, in pixels, at which the drawn window moves; scrolling within a step re-renders nothing. */
+const MIN_WINDOW_STEP = 256;
+/** The stretch of timeline content, in pixels, worth drawing: the viewport plus a viewport either side. */
+interface ViewWindow { from: number; to: number }
+const ViewWindowContext = createContext<ViewWindow>({ from: -Infinity, to: Infinity });
+/** `window` relative to a box that starts at `left`. */
+const windowFrom = ({ from, to }: ViewWindow, left: number): ViewWindow => ({ from: from - left, to: to - left });
 
 const TRACK_H = { text: TEXT_TRACK_H, video: VIDEO_TRACK_H, audio: AUDIO_TRACK_H };
 
@@ -103,6 +111,10 @@ export function Timeline({ editor, onDropFiles }: { editor: Editor; onDropFiles:
   const scaleRef = useRef(PPS);
   const pendingScroll = useRef<number | null>(null);
   const [viewW, setViewW] = useState(0);
+  const [scrollX, setScrollX] = useState(0);
+  const step = useRef(MIN_WINDOW_STEP);
+  step.current = Math.max(MIN_WINDOW_STEP, Math.round(viewW / 2));
+  const trackScroll = (left: number) => setScrollX(Math.floor(Math.max(0, left) / step.current) * step.current);
   const fit = useRef(8);
   fit.current = viewW ? fitZoom(viewW, layout.end) : 8;
   // While a pointer drags in the timeline its width never shrinks: trimming the end would
@@ -133,6 +145,7 @@ export function Timeline({ editor, onDropFiles }: { editor: Editor; onDropFiles:
       const left = pendingScroll.current ?? scroll.scrollLeft;
       pendingScroll.current = (left + anchor) * nextScale / oldScale - anchor;
       scaleRef.current = nextScale;
+      trackScroll(pendingScroll.current);
       setPps(nextScale);
     };
     window.addEventListener('wheel', onWheel, { passive: false });
@@ -260,6 +273,7 @@ export function Timeline({ editor, onDropFiles }: { editor: Editor; onDropFiles:
     pendingScroll.current = 0;
     scaleRef.current = nextScale;
     setPps(nextScale);
+    trackScroll(0);
     scroll.scrollLeft = 0;
   };
 
@@ -418,7 +432,9 @@ export function Timeline({ editor, onDropFiles }: { editor: Editor; onDropFiles:
   const minor = tickStep(pps, 8);
   const major = tickStep(pps, 70);
   const hours = lastTick >= 3600;
-  for (let s = 0; s <= lastTick; s += minor) {
+  const drawn: ViewWindow = { from: scrollX - (viewW || 2000), to: scrollX + 2 * (viewW || 2000) + step.current };
+  const firstTick = Math.max(0, Math.floor(drawn.from / pps / major) * major);
+  for (let s = firstTick; s <= Math.min(lastTick, drawn.to / pps + major); s += minor) {
     const labelled = s % major === 0;
     ticks.push(
       <div key={s}>
@@ -467,7 +483,8 @@ export function Timeline({ editor, onDropFiles }: { editor: Editor; onDropFiles:
           })}
         </div>
 
-        <div ref={scrollRef} className="tl-scroll" onPointerDown={onMarqueeDown} onPointerDownCapture={holdWidth}>
+        <ViewWindowContext.Provider value={drawn}>
+        <div ref={scrollRef} className="tl-scroll" onScroll={(e) => trackScroll(e.currentTarget.scrollLeft)} onPointerDown={onMarqueeDown} onPointerDownCapture={holdWidth}>
           <div ref={contentRef} style={{ position: 'relative', width: tlWidth, minWidth: '100%' }}>
             <div className="ruler" onPointerDown={onRulerDown} onDoubleClick={unlock}
               title={focused ? translate('doubleClickToReleaseTheLockedClip') : undefined}>
@@ -537,6 +554,7 @@ export function Timeline({ editor, onDropFiles }: { editor: Editor; onDropFiles:
             {marquee && <div className="marquee" style={marquee} aria-hidden="true" />}
           </div>
         </div>
+        </ViewWindowContext.Provider>
       </div>
 
       {ui.menu && <ClipMenu editor={editor} />}
@@ -633,6 +651,7 @@ function VideoClipView({ editor, pps, snapping, clip: cs, inset, onMenu, showKey
   const dur = clipDuration(cs);
   const selected = isPicked(editor, id);
   const partner = partnerSelected(editor, cs, 'audio');
+  const visible = windowFrom(useContext(ViewWindowContext), cs.start * pps + 1);
 
   return (
     <button className={'clip' + (partner ? ' partner' : '') + (src.importing ? ' importing' : '')}
@@ -643,7 +662,7 @@ function VideoClipView({ editor, pps, snapping, clip: cs, inset, onMenu, showKey
       onClick={move.onClick}
       onDoubleClick={lockClip(editor, id)}
       onContextMenu={onMenu}>
-      <PreviewStrip media={src} width={width} inS={cs.inS} outS={cs.outS} />
+      <PreviewStrip media={src} width={width} inS={cs.inS} outS={cs.outS} visible={visible} />
       <span className="clip-label" style={inset && { paddingLeft: 12 + inset.head * pps, paddingRight: 12 + inset.tail * pps }}>
         <span>
           {cs.linked && <Link size={11} stroke="#D8DED9" strokeWidth={2.4} style={{ flex: 'none' }} />}
@@ -824,9 +843,12 @@ function AudioClipView({ editor, pps, snapping, clip: cs, inset, onMenu }: ClipP
   const partner = partnerSelected(editor, cs, 'clip');
 
   const preview = useMediaPreview(src);
+  // Bars sit every 4px after 12px of padding. Only those near the viewport are drawn: zoomed in, a clip holds tens of thousands.
+  const visible = windowFrom(useContext(ViewWindowContext), cs.start * pps + 1);
+  const n = Math.max(1, Math.floor((width - 24) / 4));
+  const firstBar = Math.max(0, Math.floor((visible.from - 12) / 4));
   const bars = [];
-  for (let k = 0, n = Math.max(0, Math.floor((width - 24) / 4)); k < n; k++) {
-    const n = Math.max(1, Math.floor((width - 24) / 4));
+  for (let k = firstBar, end = Math.min(Math.max(0, Math.floor((width - 24) / 4)), Math.ceil((visible.to - 12) / 4) + 1); k < end; k++) {
     const time = cs.inS + k / n * (cs.outS - cs.inS);
     const v = preview?.peaks[Math.min(preview.peaks.length - 1, Math.floor(time / src.duration * preview.peaks.length))] ?? 0;
     bars.push(cs.muted ? 2 : Math.max(2, Math.min(40, Math.round((4 + v * 34) * Math.min(2, dbToGain(cs.gainDb))))));
@@ -853,7 +875,7 @@ function AudioClipView({ editor, pps, snapping, clip: cs, inset, onMenu }: ClipP
   return (
     <div className={'audio-clip' + (picked ? ' selected' : partner ? ' partner' : '') + (cs.linked ? '' : ' unlinked') + (src.importing ? ' importing' : '')}
       style={{ left: cs.start * pps + 1, width }}>
-      <button className="audio-wave"
+      <button className="audio-wave" style={{ paddingLeft: 12 + firstBar * 4 }}
         aria-label={translate('audioVolume', { value1: src.name, value2: level, value3: cs.muted ? translate('uiMuted') : '', value4: (cs.linked ? '' : translate('uiUnlinked')) + (src.importing ? translate('uiImporting') : '') })}
         aria-pressed={picked}
         onPointerDown={move.onPointerDown}
