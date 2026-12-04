@@ -1,5 +1,5 @@
 import { evaluateVideoClip } from '../editor/keyframes';
-import { clipEnd, toSource, dbToGain, overlapAfter, findVideoClip, partnersOf, videoTracks } from '../editor/model';
+import { clipEnd, toSource, dbToGain, overlapAfter, findVideoClip, partnersOf, videoTracks, audioTracks } from '../editor/model';
 import type { AudioClip, MediaClip, Project, VideoClip, VideoStream } from '../editor/model';
 import { keyFrame } from './chromaKey';
 
@@ -58,6 +58,8 @@ const equalPower = (t: number) => Math.sin(t * Math.PI / 2);
 export function audioGain(p: Project, clip: AudioClip, time: number): number {
   if (clip.muted || time < clip.start || time >= clipEnd(clip)) return 0;
   let gain = dbToGain(clip.gainDb) * fadeLevel(clip, time);
+  // Unlinked sound ignores its video's transition and only crossfades where it overlaps its own neighbours.
+  if (!clip.linked) return gain * audioOverlapLevel(p, clip, time);
   const partner = partnersOf(p, clip).map((c) => findVideoClip(p, c.id)).find((c) => !!c);
   if (partner) {
     gain *= videoOpacity(p, partner, time, equalPower);
@@ -69,6 +71,23 @@ export function audioGain(p: Project, clip: AudioClip, time: number): number {
     }
   }
   return gain;
+}
+
+/** Equal-power crossfade across any overlap with the clips before and after `clip` on its audio track. */
+function audioOverlapLevel(p: Project, clip: AudioClip, time: number): number {
+  const track = audioTracks(p).find((t) => t.clips.some((c) => c.id === clip.id));
+  if (!track) return 1;
+  let level = 1;
+  for (const other of track.clips) {
+    if (other.id === clip.id) continue;
+    const start = Math.max(clip.start, other.start), end = Math.min(clipEnd(clip), clipEnd(other));
+    const overlap = end - start;
+    if (overlap <= 1e-6 || time < start || time >= end) continue;
+    const progress = clamp((time - start) / overlap);
+    // The clip that starts first fades out across the overlap; the later one fades in.
+    level *= equalPower(other.start < clip.start || (other.start === clip.start && other.id < clip.id) ? progress : 1 - progress);
+  }
+  return level;
 }
 
 /** Source pixels to output pixels for a clip's frame. */
