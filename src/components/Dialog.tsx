@@ -8,7 +8,7 @@ interface DialogProps {
   id: string;
   className?: string;
   title: string;
-  subtitle: string;
+  subtitle?: string;
   /** The title's trailing dot turns amber when something went wrong. */
   warn?: boolean;
   width: number;
@@ -51,7 +51,7 @@ export function Dialog({ id, className, title, subtitle, warn, width, onClose, c
         <div className="dialog-head">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <h2 ref={heading} tabIndex={-1} id={id}>{title}<span style={{ color: warn ? 'var(--warn)' : 'var(--accent)' }}>.</span></h2>
-            <span className="dialog-sub">{subtitle}</span>
+            {subtitle && <span className="dialog-sub">{subtitle}</span>}
           </div>
           <button className="ib square" style={{ flex: 'none' }} aria-label={translate('close')} onClick={onClose}>
             <Close stroke="#C8CEC9" />

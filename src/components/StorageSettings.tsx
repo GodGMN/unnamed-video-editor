@@ -11,7 +11,7 @@ export function StorageSettings() {
   const [message, setMessage] = useState('');
   useEffect(() => { void previewCacheBytes().then(setBytes, e => reportError(translate('couldNotReadThePreviewCache'), e)); }, []);
   return <div className="storage-dialog">
-      <div><h3>{translate('projectHomePreviewCache')}</h3><p>{translate('projectHomeThumbnailsAndWaveformsHelpYouBrowseYourEditsYouCanClearThemAtAnyTimeAndRebuildThemFromYourMedia')}</p></div>
+      <div><h3>{translate('projectHomePreviewCache')}</h3><p>{translate('projectHomePreviewCacheHint')}</p></div>
       <div className="storage-meter-label"><span>{bytes === null ? translate('storageCheckingUsage') : translate('storageMiBUsed', { value1: formatNumber(bytes / 1048576, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) })}</span><span>{PREVIEW_BUDGET / 1048576}{' '}{translate('projectHomeMiBLimit')}</span></div>
       <meter min={0} max={PREVIEW_BUDGET} value={bytes ?? 0} aria-label={translate('projectHomePreviewCacheUsage')} />
       <button className="gb" disabled={busy || bytes === null || bytes === 0} onClick={() => {

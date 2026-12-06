@@ -17,7 +17,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
   const errors = []; page.on('pageerror', e => errors.push(e.message));
   await page.goto(url);
-  await page.getByRole('heading', { name: 'Welcome back.' }).waitFor();
+  await page.getByRole('heading', { name: 'Projects', exact: true, level: 1 }).waitFor();
   await page.evaluate(async ({ landscape, portrait }) => {
     const { createProject, clearProject, listProjects, selectProject } = await import('/src/editor/storage.ts');
     const { seedProject } = await import('/src/editor/seed.ts');

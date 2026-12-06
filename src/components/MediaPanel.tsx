@@ -166,7 +166,6 @@ export function MediaPanel({ onBusy, onReconnect, project, onConvert, onImport, 
       <div role="status" aria-live="polite">
         {busy > 0 && <p className="media-meta media-status">{translate('importingFiles', { count: busy })}</p>}
       </div>
-      <p className="hint" style={{ padding: '0 16px 10px' }}>{translate('mediaFilesStayOnDisk')}</p>
       <div className="media-list">
         {media.map((m) => {
           // A source still importing can't be previewed or dragged yet.

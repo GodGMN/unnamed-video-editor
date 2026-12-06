@@ -11,7 +11,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
   const errors = []; page.on('pageerror', e => errors.push(e.message));
   await page.goto(url);
-  await page.getByRole('heading', { name: 'Welcome back.' }).waitFor();
+  await page.getByRole('heading', { name: 'Projects', exact: true, level: 1 }).waitFor();
   await page.evaluate(async () => {
     const { createProject, clearProject, listProjects, selectProject } = await import('/src/editor/storage.ts');
     const { seedProject } = await import('/src/editor/seed.ts');
@@ -55,7 +55,7 @@ try {
   assert.equal(await page.getByRole('textbox', { name: 'Project name', exact: true }).inputValue(), contextName);
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await contextRow.click({ button: 'right' });
-  await page.getByRole('heading', { name: 'Welcome back.' }).click();
+  await page.getByRole('heading', { name: 'Projects', exact: true, level: 1 }).click();
   assert.equal(await page.getByRole('menu').count(), 0);
   const scroll = await page.locator('.home-project-list').evaluate(e => ({ scroll: e.scrollHeight, client: e.clientHeight }));
   assert.ok(scroll.scroll > scroll.client);
@@ -106,11 +106,11 @@ try {
   assert.equal(await page.locator('.project-home').evaluate(e=>e.scrollWidth<=innerWidth&&e.scrollHeight<=innerHeight),true);
   await page.screenshot({path:`${dir}/home-1280.png`});
   await page.evaluate(async () => { const storage = await import('/src/editor/storage.ts'); for (const entry of await storage.listProjects()) await storage.clearProject(entry.id); });
-  await page.reload(); await page.getByRole('heading', {name:'A fresh start',exact:true}).waitFor();
+  await page.reload(); await page.getByRole('heading', {name:'No projects yet',exact:true}).waitFor();
   assert.equal(await page.locator('.home-project-row').count(),0);
   await page.screenshot({path:`${dir}/empty-library.png`});
   await page.getByRole('button',{name:'New project',exact:true}).click();await page.getByRole('button',{name:'Rename project Untitled project',exact:true}).waitFor();
-  await page.getByRole('button',{name:'Projects',exact:true}).click();await page.getByRole('heading', {name:'A fresh start',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Projects',exact:true}).click();await page.getByRole('heading', {name:'No projects yet',exact:true}).waitFor();
   assert.equal(await page.evaluate(async () => (await (await import('/src/editor/storage.ts')).listProjects()).length),0);
   await page.getByRole('button',{name:'New project',exact:true}).click();await page.getByRole('button',{name:'Rename project Untitled project',exact:true}).click();
   await page.keyboard.press('ControlOrMeta+a');await page.keyboard.type('First edit');await page.keyboard.press('Enter');await page.getByRole('status').filter({hasText:/^Saved$/}).waitFor();

@@ -41,7 +41,7 @@ const START_STATUS: Record<StartStatus, () => string> = {
 
 const COPY: Record<Step, [string, string]> = {
   get settings(): [string, string] { return [translate('exportVideo'), translate('renderedOnThisDeviceNothingIsUploaded')]; },
-  get rendering(): [string, string] { return [translate('rendering'), translate('encodingFramesAndMixingAudioLocally')]; },
+  get rendering(): [string, string] { return [translate('rendering'), '']; },
   get done(): [string, string] { return [translate('yourVideoIsReady'), translate('savedInMemoryDownloadItBeforeClosingTheTab')]; },
 };
 
@@ -211,7 +211,7 @@ export function ExportDialog({ projectSlug, source, onClose }: Props) {
       {step === 'rendering' && progress && (
         <div className="dialog-body" style={{ paddingTop: 24 }}>
           <Progress pct={progress.fraction * 100} detail={translate('frame', { value1: progress.framesDone, value2: totalFrames })} label={translate('exportProgress')}
-            stages={stages(progress, totalFrames, trace.current)} note={translate('keepThisTabOpenRenderingHappensOnYourDevice', { value1: timeLeft(progress) })} />
+            stages={stages(progress, totalFrames, trace.current)} note={translate('keepThisTabOpen', { value1: timeLeft(progress) })} />
           {trace.current && trace.current.idleSeconds() >= STALL_SECONDS && (
             <Alert title={translate('exportLooksStuck', { value1: Math.round(trace.current.idleSeconds()) })}>
               {translate('exportStuckOn', { value1: stepText(trace.current, true) })}
@@ -227,8 +227,7 @@ export function ExportDialog({ projectSlug, source, onClose }: Props) {
       {step === 'done' && result && (
         <div className="dialog-body" style={{ paddingTop: 22 }}>
           <ResultCard tone="#35503F" name={`${projectSlug}-${result.res}p.mp4`}
-            meta={translate('h264AAC', { value1: dims(size(result.res)), value2: fmtTime(result.out.frameCount / fps), value3: fmtBytes(result.out.blob.size) })}
-            extra={<span className="mono" style={{ color: 'var(--text-muted)', fontSize: 11 }}>{codecLine(result.out)}</span>} />
+            meta={translate('h264AAC', { value1: dims(size(result.res)), value2: fmtTime(result.out.frameCount / fps), value3: fmtBytes(result.out.blob.size) })} />
           <div className="dialog-actions split">
             <button className="link-btn" onClick={() => setStep('settings')}>{translate('exportAgain')}</button>
             <div style={{ display: 'flex', gap: 8 }}>
@@ -256,6 +255,7 @@ function BrowserCheck({ support, width, height, fps }: { support: SupportReport 
           note: support.aac === 'native' ? translate('builtIn48KHzStereo') : support.aac === 'wasm' ? translate('bundledFallback48KHzStereo') : translate('notAvailable'),
         },
       ];
+  if (!rows.some((r) => r.status === 'fail')) return null;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
       <span style={{ fontSize: 12, color: 'var(--text-dim)' }}>{translate('browserCheck')}</span>
@@ -291,9 +291,3 @@ function timeLeft(p: RenderState) {
 
 const dims = ({ width, height }: { width: number; height: number }) => `${width}×${height}`;
 const fmtBytes = (n: number) => (n >= 1e6 ? translate('mb', { value1: formatNumber((n / 1e6), { minimumFractionDigits: 1, maximumFractionDigits: 1 }) }) : translate('kb', { value1: Math.max(1, Math.round(n / 1e3)) }));
-
-/** e.g. `avc1.640028 · mp4a.40.2 (bundled encoder)`. */
-function codecLine({ mimeType, aacEncoder }: ExportResult) {
-  const codecs = /codecs="([^"]+)"/.exec(mimeType)?.[1].split(/,\s*/).join(' · ') ?? mimeType;
-  return aacEncoder === 'wasm' ? translate('bundledAACEncoder', { value1: codecs }) : codecs;
-}

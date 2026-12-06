@@ -201,11 +201,11 @@ function JobView({ job, onClose, onCancel, onFinish }: {
     const leftText = left === null ? translate('workingOutHowLongThisWillTake')
       : left < 60 ? translate('lessThanAMinuteLeft') : translate('aboutMinLeft', { value1: Math.round(left / 60) });
     return (
-      <Dialog id="cv-title" title={translate('converting')} subtitle={translate('makingOnYourDevice', { value1: name })} width={560} onClose={onClose}>
+      <Dialog id="cv-title" title={translate('converting')} subtitle={name} width={560} onClose={onClose}>
         <div className="dialog-body" style={{ paddingTop: 24 }}>
           <Progress pct={pct} label={translate('conversionProgress')} stages={stages}
             detail={`${mmss(mediaTime)} / ${mmss(source.duration)}${speed > 0 ? translate('speed', { value1: formatNumber(speed, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }) : ''}`}
-            note={translate('youCanKeepEditingConversionRunsInTheBackground', { value1: leftText })} />
+            note={translate('youCanKeepEditing', { value1: leftText })} />
           <div className="dialog-actions">
             <button className="gb" onClick={onCancel}>{translate('cancel')}</button>
             <button className="gb" onClick={onClose}>{translate('keepEditing')}</button>

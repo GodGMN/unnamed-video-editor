@@ -179,7 +179,7 @@ function AspectMenu({ editor }: { editor: Editor }) {
       </button>
       {open && (
         <div role="menu" aria-label={translate('outputAspectRatio')} className="menu">
-          <span className="menu-label">{translate('outputFrameShape')}</span>
+          <span className="menu-label">{translate('outputFrame')}</span>
           {ASPECTS.map((a) => {
             const scale = 14 / Math.max(a.w, a.h);
             return (
@@ -292,8 +292,8 @@ function StillInfo({ src }: { src: Media }) {
       </div>
       <div style={{ display: 'flex', justifyContent: 'center', fontSize: 11, color: 'var(--text-muted)' }}>
         {src.animation
-          ? translate('animationSLoopDragItOntoAVideoTrack', { value1: formatNumber(src.animation, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) })
-          : translate('stillImageDragItOntoAVideoTrackIt', { value1: src.duration })}
+          ? translate('animationLoop', { value1: formatNumber(src.animation, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) })
+          : translate('stillImage')}
       </div>
     </div>
   );
@@ -323,7 +323,7 @@ function StillTrim({ editor, clip: cs, src }: { editor: Editor; clip: MediaClip;
             onChange={(v) => editor.trimEdge(cs.id, 'out', cs.start + v)} />
         </div>
       </div>
-      <div style={{ display: 'flex', justifyContent: 'center', fontSize: 11, color: 'var(--text-muted)' }}>{translate('dragEitherEdgeOnTheTimelineToShowItFor', { value1: src.animation ? `Animation · loops every ${formatNumber(src.animation, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} s` : translate('stillImage') })}</div>
+      <div style={{ display: 'flex', justifyContent: 'center', fontSize: 11, color: 'var(--text-muted)' }}>{src.animation ? translate('animationLoop', { value1: formatNumber(src.animation, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }) : translate('stillImage')}</div>
     </div>
   );
 }

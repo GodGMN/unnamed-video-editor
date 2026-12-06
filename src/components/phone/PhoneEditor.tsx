@@ -184,7 +184,7 @@ function FormatSheet({ editor }: { editor: Editor }) {
   const current = aspectOf(editor.project.output);
   return (
     <div className="props-section" style={{ borderTop: 0 }}>
-      <span className="hint">{translate('outputFrameShape')}</span>
+      <span className="hint">{translate('outputFrame')}</span>
       <div className="format-grid" role="group" aria-label={translate('format')}>
         {ASPECTS.map((a) => {
           const scale = 26 / Math.max(a.w, a.h);
