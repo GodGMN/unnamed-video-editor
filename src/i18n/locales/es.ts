@@ -63,7 +63,7 @@ export const es: Record<TranslationKey, Message> = {
   "renderedOnThisDeviceNothingIsUploaded": "Se renderiza en este dispositivo. No se sube nada.",
   "rendering": "Renderizando",
   "yourVideoIsReady": "Tu vídeo está listo",
-  "savedInMemoryDownloadItBeforeClosingTheTab": "Guardado en memoria: descárgalo antes de cerrar la pestaña.",
+  "savedInMemoryDownloadItBeforeClosingTheTab": "Guardado en memoria. Descárgalo antes de cerrar la pestaña.",
   "exportStopped": "Exportación detenida",
   "nothingWasSavedYourTimelineIsUnchanged": "No se ha guardado nada. Tu línea de tiempo no ha cambiado.",
   "thisBrowserCanTEncodeH264Video": "Este navegador no puede codificar vídeo H.264",

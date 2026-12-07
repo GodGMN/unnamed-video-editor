@@ -61,7 +61,7 @@ export const en = {
   "renderedOnThisDeviceNothingIsUploaded": "Rendered on this device. Nothing is uploaded.",
   "rendering": "Rendering",
   "yourVideoIsReady": "Your video is ready",
-  "savedInMemoryDownloadItBeforeClosingTheTab": "Saved in memory — download it before closing the tab.",
+  "savedInMemoryDownloadItBeforeClosingTheTab": "Saved in memory. Download it before closing the tab.",
   "exportStopped": "Export stopped",
   "nothingWasSavedYourTimelineIsUnchanged": "Nothing was saved. Your timeline is unchanged.",
   "thisBrowserCanTEncodeH264Video": "This browser can’t encode H.264 video",
