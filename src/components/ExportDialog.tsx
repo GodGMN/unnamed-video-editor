@@ -87,11 +87,11 @@ export function ExportDialog({ projectSlug, source, onClose }: Props) {
   const totalFrames = Math.max(1, Math.round(source.duration * fps));
 
   useEffect(() => {
-    let live = true;
+    const ctl = new AbortController();
     setSupport(null);
-    probeExportSupport({ width, height, fps, audio: { sampleRate: SAMPLE_RATE, numberOfChannels: CHANNELS } })
-      .then((r) => { if (live) setSupport(r); }, () => { if (live) setSupport('failed'); });
-    return () => { live = false; };
+    probeExportSupport({ width, height, fps, audio: { sampleRate: SAMPLE_RATE, numberOfChannels: CHANNELS }, signal: ctl.signal })
+      .then((r) => { if (!ctl.signal.aborted) setSupport(r); }, () => { if (!ctl.signal.aborted) setSupport('failed'); });
+    return () => ctl.abort();
   }, [width, height, fps]);
 
   // Closing the dialog mid-export stops it.
@@ -127,6 +127,7 @@ export function ExportDialog({ projectSlug, source, onClose }: Props) {
   };
 
   const start = async () => {
+    controller.current?.abort();
     const ctl = new AbortController();
     controller.current = ctl;
     const t = new ExportTrace();
@@ -140,10 +141,13 @@ export function ExportDialog({ projectSlug, source, onClose }: Props) {
       ctl.signal.throwIfAborted();
       t.step(translate('exportStepStartingEncoder'));
       const t0 = performance.now();
+      const audio = prepared.audio ?? undefined;
+      // Drop our reference once handed off so the AudioBuffer can be collected after transfer to the worker.
+      prepared.audio = null;
       const out = await exportMp4({
         width, height, fps, duration: source.duration,
         renderFrame: prepared.renderFrame,
-        audio: prepared.audio ?? undefined,
+        audio,
         signal: ctl.signal,
         onStatus: (status) => t.step(translate('exportStepStartingEncoder'), '', START_STATUS[status]()),
         onProgress: (p) => {

@@ -21,6 +21,7 @@ interface Props {
   /** The Media library item to convert; its source is read from local storage. */
   mediaId: string;
   fileName: string;
+  projectFps?: number;
   onClose: () => void;
 }
 
@@ -32,7 +33,7 @@ const mb = (bytes: number) => translate('mb', { value1: formatNumber((bytes / 1e
 const fpsLabel = (fps: number) => translate('fps', { value1: Math.round(fps * 100) / 100 });
 const outName = (name: string) => name.replace(/\.[^.]+$/, '') + '.mp4';
 
-export function ConvertDialog({ mediaId, fileName, onClose }: Props) {
+export function ConvertDialog({ mediaId, fileName, projectFps = PROJECT_FPS, onClose }: Props) {
   useT();
   const job = useConversionJob();
   const hadJob = useRef(!!job);
@@ -88,7 +89,7 @@ export function ConvertDialog({ mediaId, fileName, onClose }: Props) {
     return opts;
   })();
   const activeRes = resOptions.some((o) => o.key === res) ? res : 'keep';
-  const options: ConvertOptions = { shortSide: SHORT_SIDE[activeRes], fps: matchFps ? PROJECT_FPS : null };
+  const options: ConvertOptions = { shortSide: SHORT_SIDE[activeRes], fps: matchFps ? projectFps : null };
 
   const start = (f: File, src: SourceInfo, opts: ConvertOptions) => startConversion(mediaId, f, src, opts, addToTimeline);
   const cancel = () => cancelConversion();
@@ -137,8 +138,8 @@ export function ConvertDialog({ mediaId, fileName, onClose }: Props) {
             {resOptions.length > 1 && <Choice label={translate('resolution')} value={activeRes} onChange={setRes} options={resOptions} />}
 
             <div className="rows">
-              {info.fps > PROJECT_FPS + 0.5 && (
-                <Toggle title={translate('matchProjectFrameRate')} sub={translate('fpsSmallerFileFasterToConvert', { value1: Math.round(info.fps), value2: PROJECT_FPS })} checked={matchFps} onChange={setMatchFps} />
+              {info.fps > projectFps + 0.5 && (
+                <Toggle title={translate('matchProjectFrameRate')} sub={translate('fpsSmallerFileFasterToConvert', { value1: Math.round(info.fps), value2: projectFps })} checked={matchFps} onChange={setMatchFps} />
               )}
               <Toggle title={translate('addToTimelineWhenDone')} sub={translate('placedAtTheEndOfV1')} checked={addToTimeline} onChange={setAddToTimeline} />
             </div>
@@ -221,7 +222,7 @@ function JobView({ job, onClose, onCancel, onFinish }: {
         <div className="dialog-body">
           <ResultCard tone="#2E3A45" name={name}
             meta={`${out.width}×${out.height} · ${fpsLabel(out.fps)} · ${mmss(source.duration)} · ${mb(state.output.size)} · ${codecs}`}
-            extra={<span style={{ color: 'var(--text-muted)', fontSize: 12 }}>{translate('convertedInSpeed', { value1: mmss(state.elapsed), value2: formatNumber((source.duration / state.elapsed), { minimumFractionDigits: 2, maximumFractionDigits: 2 }) })}</span>} />
+            extra={<span style={{ color: 'var(--text-muted)', fontSize: 12 }}>{translate('convertedInSpeed', { value1: mmss(state.elapsed), value2: formatNumber((state.elapsed > 0 ? source.duration / state.elapsed : 0), { minimumFractionDigits: 2, maximumFractionDigits: 2 }) })}</span>} />
           <div className="dialog-actions split">
             {url ? <a className="link-btn" href={url} download={name}>{translate('projectHomeSaveMP4ToMyComputer')}</a> : <span />}
             <button className="primary" onClick={onFinish}>{translate('backToEditing')}</button>

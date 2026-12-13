@@ -62,13 +62,19 @@ export const imageType = (container: string) => container === 'APNG' ? 'image/pn
 export class AnimationReader {
   private index = -1;
   private frame: VideoFrame | null = null;
+  private disposed = false;
   private animation: Animation;
   constructor(animation: Animation) { this.animation = animation; }
 
   async at(time: number): Promise<VideoFrame> {
+    if (this.disposed) throw new DOMException('Animation reader disposed', 'AbortError');
     const index = frameAt(this.animation, time);
     if (index !== this.index || !this.frame) {
       const { image } = await this.animation.decoder.decode({ frameIndex: index });
+      if (this.disposed) {
+        image.close();
+        throw new DOMException('Animation reader disposed', 'AbortError');
+      }
       this.frame?.close();
       this.frame = image;
       this.index = index;
@@ -77,6 +83,8 @@ export class AnimationReader {
   }
 
   dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
     this.frame?.close();
     this.frame = null;
     this.animation.decoder.close();
