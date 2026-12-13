@@ -1,11 +1,12 @@
 import { t as translate, getLocale } from '../i18n/core';
 import { ALL_FORMATS, AudioBufferSink, BlobSource, Input } from 'mediabunny';
 import type { ExportSource } from '../components/ExportDialog';
-import { GAIN_MIN_DB, audioTracks, clipEnd, clipSpeed, toSource, videoTracks } from './model';
+import { GAIN_MIN_DB, audioTracks, clipEnd, clipSpeed, dbToGain, toSource, videoTracks } from './model';
 import type { Project, TimelineLayout } from './model';
+import { audioCurveEnd, buildGainCurve, computeChunkCopy, hasDynamicAudioGain } from './exportTiming';
 import { readMediaFile } from '../media/files';
 import { AnimationReader, imageType, openAnimation } from '../media/animation';
-import { audioGain, renderFrame } from '../playback/compositor';
+import { renderFrame } from '../playback/compositor';
 import { bufferStretch, stretches } from '../playback/stretch';
 import type { RenderReply, RenderRequest } from './renderProtocol';
 import type { ExportTrace } from '../export/trace';
@@ -39,26 +40,44 @@ export function exportSource(project: Project, layout: TimelineLayout): ExportSo
       // One reader per clip, so overlapping clips of the same animation don't fight over its frame.
       const animations = new Map<string, AnimationReader>();
       const worker = new Worker(new URL('./render.worker.ts', import.meta.url), { type: 'module' });
-      let pending: { resolve: (reply: RenderReply) => void; reject: (error: Error) => void } | null = null;
+      let pending: { resolve: (reply: RenderReply) => void; reject: (error: unknown) => void } | null = null;
+      let workerError: Error | null = null;
+      let disposed = false;
       const dispose = () => {
+        if (disposed) return;
+        disposed = true;
         worker.terminate();
         stills.forEach((image) => image.close());
         stills.clear();
         animations.forEach((reader) => reader.dispose());
         animations.clear();
-        pending?.reject(new DOMException(translate('exportStopped2'), 'AbortError'));
+        pending?.reject(signal.aborted ? signal.reason : new DOMException(translate('exportStopped2'), 'AbortError'));
         pending = null;
         signal.removeEventListener('abort', dispose);
       };
       signal.addEventListener('abort', dispose, { once: true });
       worker.onmessage = ({ data }: MessageEvent<RenderReply>) => {
-        if (data.type === 'error') pending?.reject(new Error(data.message));
-        else pending?.resolve(data);
+        if (!pending) {
+          if (data.type === 'frame') data.frames.forEach((f) => f.image.close());
+          return;
+        }
+        const current = pending;
         pending = null;
+        if (data.type === 'error') current.reject(new Error(data.message));
+        else current.resolve(data);
       };
-      worker.onerror = (e) => { pending?.reject(new Error(e.message || translate('videoDecoderFailed'))); pending = null; };
+      const failWorker = (error: Error) => {
+        workerError ??= error;
+        const current = pending;
+        pending = null;
+        current?.reject(workerError);
+      };
+      worker.onerror = (e) => failWorker(new Error(e.message || translate('videoDecoderFailed')));
+      worker.onmessageerror = () => failWorker(new Error(translate('videoDecoderFailed')));
       const request = (message: RenderRequest) => new Promise<RenderReply>((resolve, reject) => {
         signal.throwIfAborted();
+        if (disposed) { reject(new DOMException(translate('exportStopped2'), 'AbortError')); return; }
+        if (workerError) { reject(workerError); return; }
         pending = { resolve, reject };
         worker.postMessage({ ...message, locale: getLocale() });
       });
@@ -111,25 +130,21 @@ export function exportSource(project: Project, layout: TimelineLayout): ExportSo
 async function mixdown(p: Project, duration: number, files: Record<string, File>, sampleRate: number, signal: AbortSignal, trace: ExportTrace) {
   const clips = audioTracks(p).filter((t) => !t.muted).flatMap((t) => t.clips)
     .filter((c) => !c.muted && c.gainDb > GAIN_MIN_DB && clipEnd(c) > 0 && c.start < duration);
-  if (!clips.length) return null;
-  const ctx = new OfflineAudioContext(2, Math.ceil(duration * sampleRate), sampleRate);
+  if (!clips.length || duration <= 0) return null;
+  const ctx = new OfflineAudioContext(2, Math.max(1, Math.ceil(duration * sampleRate)), sampleRate);
   for (const clip of clips) {
     signal.throwIfAborted();
+    const start = Math.max(0, clip.start), end = Math.min(duration, clipEnd(clip));
+    const span = end - start;
+    if (span <= 0) continue;
     const name = p.media[clip.mediaId]?.name ?? clip.mediaId;
     trace.step(translate('exportStepDecodingAudio'), name);
     const input = new Input({ source: new BlobSource(files[clip.mediaId]), formats: ALL_FORMATS });
     try {
       const track = await input.getPrimaryAudioTrack();
       if (!track || !await track.canDecode()) throw new Error(translate('cannotDecodeAudioFromConvertItToMP4First', { value1: p.media[clip.mediaId]?.name }));
-      const start = Math.max(0, clip.start), end = Math.min(duration, clipEnd(clip));
-      const gain = ctx.createGain();
-      // Web Audio interpolates gain values between these 1 ms control points.
-      const count = Math.max(2, Math.ceil((end - start) * 1000) + 1);
-      const curve = Float32Array.from({ length: count }, (_, i) =>
-        audioGain(p, clip, Math.min(end - 1 / sampleRate, start + i / (count - 1) * (end - start))));
-      gain.gain.setValueCurveAtTime(curve, start, end - start);
-      gain.connect(ctx.destination);
       const sourceStart = toSource(clip, start), sourceEnd = toSource(clip, end);
+      if (sourceEnd <= sourceStart) continue;
       const length = `${Math.round(sourceEnd - sourceStart)} s`;
       trace.progress(`0 / ${length}`);
       // Copy the decoded chunks into one buffer per clip: a source node per chunk (thousands for a long clip)
@@ -137,29 +152,40 @@ async function mixdown(p: Project, duration: number, files: Record<string, File>
       let joined: AudioBuffer | null = null;
       for await (const { buffer, timestamp } of new AudioBufferSink(track).buffers(sourceStart, sourceEnd)) {
         signal.throwIfAborted();
-        const from = Math.max(sourceStart, timestamp), to = Math.min(sourceEnd, timestamp + buffer.duration);
+        const to = Math.min(sourceEnd, timestamp + buffer.duration);
         trace.progress(`${Math.round(Math.max(0, to - sourceStart))} / ${length}`);
-        if (to <= from) continue;
-        const rate = buffer.sampleRate;
-        joined ??= new AudioBuffer({ length: Math.ceil((sourceEnd - sourceStart) * rate), numberOfChannels: buffer.numberOfChannels, sampleRate: rate });
-        const offset = Math.round((from - sourceStart) * rate), skip = Math.round((from - timestamp) * rate);
-        const samples = Math.max(0, Math.min(Math.round((to - from) * rate), buffer.length - skip, joined.length - offset));
+        const rate = joined?.sampleRate ?? buffer.sampleRate;
+        joined ??= new AudioBuffer({ length: Math.max(1, Math.ceil((sourceEnd - sourceStart) * rate)), numberOfChannels: buffer.numberOfChannels, sampleRate: rate });
+        const copy = computeChunkCopy(sourceStart, sourceEnd, timestamp, buffer.duration, buffer.length, joined.length, rate);
+        if (!copy) continue;
         for (let ch = 0; ch < joined.numberOfChannels; ch++) {
           const data = buffer.getChannelData(Math.min(ch, buffer.numberOfChannels - 1));
-          joined.copyToChannel(data.subarray(skip, skip + samples), ch, offset);
+          joined.copyToChannel(data.subarray(copy.skip, copy.skip + copy.samples), ch, copy.offset);
         }
       }
-      if (joined && stretches(clip)) {
+      if (!joined) continue;
+      const gain = ctx.createGain();
+      const dynamic = hasDynamicAudioGain(p, clip);
+      if (dynamic) {
+        // Web Audio interpolates gain values between these 1 ms control points.
+        gain.gain.setValueCurveAtTime(buildGainCurve(p, clip, start, end, sampleRate), start, span);
+      } else {
+        gain.gain.setValueAtTime(dbToGain(clip.gainDb), start);
+      }
+      gain.connect(ctx.destination);
+      if (stretches(clip)) {
         const node = await bufferStretch(ctx);
-        const input = await resampled(joined, sampleRate);
-        await node.addBuffers(Array.from({ length: input.numberOfChannels }, (_, ch) => input.getChannelData(ch)));
+        signal.throwIfAborted();
+        const resampledInput = await resampled(joined, sampleRate, signal);
+        signal.throwIfAborted();
+        await node.addBuffers(Array.from({ length: resampledInput.numberOfChannels }, (_, ch) => resampledInput.getChannelData(ch)));
         // The buffer holds just this clip's audio, so the node reads silence before and after it.
         await node.schedule({ output: start, active: true, input: 0, rate: clipSpeed(clip) });
         // Its analysis window still rings briefly past both ends; keep that out of the neighbours.
         if (start > 0) gain.gain.setValueAtTime(0, 0);
-        gain.gain.setValueAtTime(0, end);
+        gain.gain.setValueAtTime(0, dynamic ? audioCurveEnd(start, span) : end);
         node.connect(gain);
-      } else if (joined) {
+      } else {
         const source = ctx.createBufferSource();
         // Without keep pitch, the changed rate shifts pitch like tape.
         source.buffer = joined; source.playbackRate.value = clipSpeed(clip); source.connect(gain);
@@ -169,27 +195,45 @@ async function mixdown(p: Project, duration: number, files: Record<string, File>
   }
   signal.throwIfAborted();
   trace.step(translate('exportStepRenderingMix'), '', '0%');
-  watchRendering(ctx, duration, (fraction) => trace.progress(`${Math.round(fraction * 100)}%`));
-  const result = await ctx.startRendering();
+  watchRendering(ctx, duration, signal, (fraction) => trace.progress(`${Math.round(fraction * 100)}%`));
+  const result = await abortable(ctx.startRendering(), signal);
   signal.throwIfAborted();
   return result;
 }
 
-/** `buffer` at `rate`: the stretcher reads samples at its context's rate. */
-async function resampled(buffer: AudioBuffer, rate: number): Promise<AudioBuffer> {
-  if (buffer.sampleRate === rate) return buffer;
-  const ctx = new OfflineAudioContext(buffer.numberOfChannels, Math.ceil(buffer.duration * rate), rate);
+/** `buffer` at `rate`, downmixed to stereo if wider so the stereo stretcher keeps centre/surround channels. */
+async function resampled(buffer: AudioBuffer, rate: number, signal: AbortSignal): Promise<AudioBuffer> {
+  const channels = Math.min(2, buffer.numberOfChannels);
+  if (buffer.sampleRate === rate && buffer.numberOfChannels === channels) return buffer;
+  const ctx = new OfflineAudioContext(channels, Math.max(1, Math.ceil(buffer.duration * rate)), rate);
   const source = ctx.createBufferSource();
   source.buffer = buffer; source.connect(ctx.destination); source.start();
-  return ctx.startRendering();
+  return abortable(ctx.startRendering(), signal);
+}
+
+/** Rejects with `signal.reason` immediately on abort so a cancelled offline render does not block cleanup. */
+function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      (error) => { signal.removeEventListener('abort', onAbort); reject(error); },
+    );
+  });
 }
 
 /** Pauses the offline render every few seconds of audio to report how far it got. */
-function watchRendering(ctx: OfflineAudioContext, duration: number, onProgress: (fraction: number) => void) {
+function watchRendering(ctx: OfflineAudioContext, duration: number, signal: AbortSignal, onProgress: (fraction: number) => void) {
   // Not every browser can suspend an offline context; the step just shows no percentage there.
   if (typeof ctx.suspend !== 'function') return;
   const every = Math.max(5, duration / 50);
   for (let at = every; at < duration; at += every) {
-    ctx.suspend(at).then(() => { onProgress(at / duration); return ctx.resume(); }).catch(() => {});
+    ctx.suspend(at).then(() => {
+      if (signal.aborted) return;
+      onProgress(at / duration);
+      return ctx.resume();
+    }).catch(() => {});
   }
 }

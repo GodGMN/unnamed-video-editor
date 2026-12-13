@@ -75,7 +75,10 @@ export function startConversion(mediaId: string, file: File, source: SourceInfo,
 }
 
 export function progressPercent({ stage, mediaTime }: ConvertProgress, duration: number) {
-  return stage === 'load' ? 0 : stage === 'save' ? 100 : mediaTime / duration * 100;
+  if (stage === 'load') return 0;
+  if (stage === 'save') return 100;
+  if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(mediaTime) || mediaTime <= 0) return 0;
+  return Math.min(100, Math.max(0, (mediaTime / duration) * 100));
 }
 
 /** Stops a running conversion and forgets the job. */

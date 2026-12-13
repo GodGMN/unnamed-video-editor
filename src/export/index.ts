@@ -94,18 +94,26 @@ export async function probeExportSupport(query: {
   height: number;
   fps: number;
   audio?: { sampleRate: number; numberOfChannels: number };
+  signal?: AbortSignal;
 }): Promise<SupportReport> {
+  const { width, height, fps, audio, signal } = query;
+  signal?.throwIfAborted();
   const worker = spawnWorker();
+  let onAbort: (() => void) | null = null;
   try {
     return await new Promise<SupportReport>((resolve, reject) => {
+      onAbort = () => reject(signal!.reason);
+      signal?.addEventListener('abort', onAbort, { once: true });
       worker.onmessage = (e: MessageEvent<FromWorker>) => {
         if (e.data.type === 'probe') resolve(e.data.report);
         else if (e.data.type === 'error') reject(new ExportError(e.data.code, e.data.message));
       };
-      worker.onerror = (e) => reject(new ExportError('encode-failed', e.message || translate('exportWorkerFailedToLoad')));
-      send(worker, { type: 'probe', query: { ...query, audio: query.audio ?? null } });
+      worker.onerror = (e) => reject(new ExportError('encode-failed', workerErrorMessage(e, translate('exportWorkerFailedToLoad'))));
+      worker.onmessageerror = () => reject(new ExportError('encode-failed', translate('exportWorkerFailedToLoad')));
+      send(worker, { type: 'probe', query: { width, height, fps, audio: audio ?? null } });
     });
   } finally {
+    if (onAbort) signal?.removeEventListener('abort', onAbort);
     worker.terminate();
   }
 }
@@ -121,7 +129,7 @@ export async function exportMp4(options: ExportOptions): Promise<ExportResult> {
     videoQuality: options.videoQuality ?? 'high',
     audioQuality: options.audioQuality ?? 'high',
   };
-  const audio = options.audio ? toPlanar(options.audio) : null;
+  let audio: PlanarAudio | null = options.audio ? toPlanar(options.audio) : null;
 
   // Worker events land in this state; `waitUntil` re-checks it after every event.
   let ready: { aac: AacEncoderKind | null } | null = null;
@@ -141,18 +149,26 @@ export async function exportMp4(options: ExportOptions): Promise<ExportResult> {
   const worker = spawnWorker();
   worker.onmessage = (e: MessageEvent<FromWorker>) => {
     const msg = e.data;
-    switch (msg.type) {
-      case 'status': onStatus?.(msg.status); break;
-      case 'ready': ready = { aac: msg.aac }; break;
-      case 'frame': framesDone = msg.index + 1; report(); break;
-      case 'finalizing': finalizing = true; report(); break;
-      case 'done': done = msg; break;
-      case 'error': failure = new ExportError(msg.code, msg.message); break;
+    try {
+      switch (msg.type) {
+        case 'status': onStatus?.(msg.status); break;
+        case 'ready': ready = { aac: msg.aac }; break;
+        case 'frame': framesDone = msg.index + 1; report(); break;
+        case 'finalizing': finalizing = true; report(); break;
+        case 'done': done = msg; break;
+        case 'error': failure ??= new ExportError(msg.code, msg.message); break;
+      }
+    } catch (err) {
+      failure ??= err instanceof Error ? err : new Error(String(err));
     }
     wake?.();
   };
   worker.onerror = (e) => {
-    failure ??= new ExportError('encode-failed', e.message || translate('exportWorkerCrashed'));
+    failure ??= new ExportError('encode-failed', workerErrorMessage(e, translate('exportWorkerCrashed')));
+    wake?.();
+  };
+  worker.onmessageerror = () => {
+    failure ??= new ExportError('encode-failed', translate('exportWorkerCrashed'));
     wake?.();
   };
   const onAbort = () => wake?.();
@@ -169,19 +185,30 @@ export async function exportMp4(options: ExportOptions): Promise<ExportResult> {
   };
 
   try {
-    send(worker, { type: 'start', settings, audio }, audio ? audio.channels.map((c) => c.buffer as ArrayBuffer) : []);
+    const audioTransfer = audio ? audio.channels.map((c) => c.buffer as ArrayBuffer) : [];
+    send(worker, { type: 'start', settings, audio }, audioTransfer);
+    audio = null;
     await waitUntil(() => ready !== null);
     report();
 
     for (let index = 0; index < frameCount; index++) {
       await waitUntil(() => index - framesDone < MAX_FRAMES_IN_FLIGHT);
-      const frame = toVideoFrame(await renderFrame({ index, time: index / fps }), index, fps);
-      if (frame.displayWidth !== width || frame.displayHeight !== height) {
-        const got = `${frame.displayWidth}×${frame.displayHeight}`;
-        frame.close();
-        throw new ExportError('invalid-frame', translate('frameIsExpected', { value1: index, value2: got, value3: width, value4: height }));
+      const image = await renderFrame({ index, time: index / fps });
+      let frame: VideoFrame | null = isVideoFrame(image) ? image : null;
+      let transferred = false;
+      try {
+        signal?.throwIfAborted();
+        if (failure) throw failure;
+        frame ??= toVideoFrame(image, index, fps);
+        if (frame.displayWidth !== width || frame.displayHeight !== height) {
+          const got = `${frame.displayWidth}×${frame.displayHeight}`;
+          throw new ExportError('invalid-frame', translate('frameIsExpected', { value1: index, value2: got, value3: width, value4: height }));
+        }
+        send(worker, { type: 'frame', index, frame }, [frame]);
+        transferred = true;
+      } finally {
+        if (!transferred) frame?.close();
       }
-      send(worker, { type: 'frame', index, frame }, [frame]);
     }
 
     send(worker, { type: 'finish' });
@@ -204,22 +231,38 @@ function send(worker: Worker, msg: ToWorker, transfer: Transferable[] = []) {
   worker.postMessage({ ...msg, locale: getLocale() }, transfer);
 }
 
+function workerErrorMessage(e: ErrorEvent, fallback: string) {
+  return e.message || (e.error instanceof Error ? e.error.message : '') || fallback;
+}
+
 function validate({ width, height, fps, duration, audio }: ExportOptions) {
   const fail = (message: string) => { throw new ExportError('invalid-options', message); };
   if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
     fail(translate('sizeMustBePositiveWholePixelsGot', { value1: width, value2: height }));
   }
   if (width % 2 || height % 2) fail(translate('h264NeedsAnEvenWidthAndHeightGot', { value1: width, value2: height }));
-  if (!(fps > 0)) fail(translate('frameRateMustBePositiveGot', { value1: fps }));
+  if (!(fps > 0) || !Number.isFinite(fps)) fail(translate('frameRateMustBePositiveGot', { value1: fps }));
   if (!(duration > 0) || !Number.isFinite(duration)) fail(translate('durationMustBePositiveGot', { value1: duration }));
-  if (audio && !isAudioBuffer(audio)) {
-    const lengths = new Set(audio.channels.map((c) => c.length));
-    if (!audio.channels.length || lengths.size !== 1) fail(translate('audioChannelsMustBeNonEmptyAndEquallyLong'));
+  if (audio) {
+    if (!(audio.sampleRate > 0) || !Number.isFinite(audio.sampleRate)) {
+      fail(translate('audioChannelsMustBeNonEmptyAndEquallyLong'));
+    }
+    if (isAudioBuffer(audio)) {
+      if (audio.numberOfChannels <= 0 || audio.length <= 0) fail(translate('audioChannelsMustBeNonEmptyAndEquallyLong'));
+    } else {
+      const lengths = new Set(audio.channels.map((c) => c.length));
+      if (!audio.channels.length || lengths.size !== 1 || audio.channels[0].length <= 0) {
+        fail(translate('audioChannelsMustBeNonEmptyAndEquallyLong'));
+      }
+    }
   }
 }
 
 const isAudioBuffer = (audio: AudioBuffer | PlanarAudio): audio is AudioBuffer =>
   typeof AudioBuffer !== 'undefined' && audio instanceof AudioBuffer;
+
+const isVideoFrame = (image: FrameImage): image is VideoFrame =>
+  typeof VideoFrame !== 'undefined' && image instanceof VideoFrame;
 
 /** Copies the samples so they can be transferred to the worker without detaching the caller's buffers. */
 function toPlanar(audio: AudioBuffer | PlanarAudio): PlanarAudio {
@@ -235,6 +278,6 @@ function toPlanar(audio: AudioBuffer | PlanarAudio): PlanarAudio {
 }
 
 function toVideoFrame(image: FrameImage, index: number, fps: number) {
-  if (image instanceof VideoFrame) return image;
+  if (isVideoFrame(image)) return image;
   return new VideoFrame(image, { timestamp: Math.round(index * 1e6 / fps), duration: Math.round(1e6 / fps) });
 }

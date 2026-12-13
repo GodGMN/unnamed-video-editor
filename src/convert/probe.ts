@@ -28,7 +28,7 @@ export async function probeSource(file: File): Promise<SourceInfo> {
   try {
     const video = await input.getPrimaryVideoTrack();
     if (!video) throw new Error(translate('thisFileHasNoVideoTrack'));
-    const [format, codec, codecString, width, height, stats, duration, audio, decodable] = await Promise.all([
+    const [format, codec, codecString, width, height, stats, duration, audio, videoDecodable] = await Promise.all([
       input.getFormat(),
       video.getCodec(),
       video.getCodecParameterString(),
@@ -39,18 +39,20 @@ export async function probeSource(file: File): Promise<SourceInfo> {
       input.getPrimaryAudioTrack(),
       video.canDecode().catch(() => false),
     ]);
+    const audioDecodable = audio ? await audio.canDecode().catch(() => false) : true;
     let videoCodec = codec ? CODEC_LABELS[codec] ?? codec.toUpperCase() : translate('unknownCodec');
     // hvc1.2.* / hev1.2.* is general_profile_idc 2, i.e. Main 10.
     if (codec === 'hevc' && /^(hvc1|hev1)\.2\./.test(codecString ?? '')) videoCodec += ' Main 10';
+    const rawFps = stats.averagePacketRate;
     return {
       container: FORMAT_LABELS[format.name] ?? format.name,
       videoCodec,
       width,
       height,
-      fps: Math.round(stats.averagePacketRate * 100) / 100,
-      duration,
+      fps: Number.isFinite(rawFps) && rawFps > 0 ? Math.round(rawFps * 100) / 100 : 0,
+      duration: Number.isFinite(duration) && duration > 0 ? duration : 0,
       hasAudio: audio !== null,
-      decodable,
+      decodable: videoDecodable && audioDecodable,
     };
   } finally {
     input.dispose();

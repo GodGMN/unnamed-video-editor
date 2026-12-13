@@ -117,7 +117,7 @@ function EditorApp({ id, initial, draft, files, onHome }: { id: string; initial:
         onClose={() => setExporting(false)} />
     )}
     {settings && <SettingsDialog output={project.output} onClose={() => setSettings(false)} />}
-    {converting && <ConvertDialog mediaId={converting.id} fileName={converting.name} onClose={() => setConverting(null)} />}
+    {converting && <ConvertDialog mediaId={converting.id} fileName={converting.name} projectFps={project.output.fps} onClose={() => setConverting(null)} />}
   </>;
 
   if (mode === 'phone') {
