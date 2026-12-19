@@ -37,7 +37,7 @@ const fmtTick = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60
  */
 export function PhoneTimeline({ editor, onAdd, onTransition }: { editor: Editor; onAdd: () => void; onTransition: (clipId: string) => void }) {
   useT();
-  const { project, ui, layout } = editor;
+  const { project, layout } = editor;
   const scrollRef = useRef<HTMLDivElement>(null);
   const [pps, setPps] = useState(40);
   const ppsRef = useRef(pps);
@@ -56,21 +56,27 @@ export function PhoneTimeline({ editor, onAdd, onTransition }: { editor: Editor;
 
   // The scroll position is the playhead. Our own scrolls are remembered so their scroll events don't seek.
   const ownScroll = useRef<number | null>(null);
+  // It follows the playhead itself: the copy in `ui` lags a scroll in progress and would pull it back.
+  const { playhead } = editor;
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el || !viewW) return;
-    const x = ui.playhead * pps;
-    if (Math.abs(el.scrollLeft - x) < 1) return;
-    ownScroll.current = x;
-    el.scrollLeft = x;
-  }, [ui.playhead, pps, viewW]);
+    const follow = () => {
+      const x = playhead.get() * pps;
+      if (Math.abs(el.scrollLeft - x) < 1) return;
+      ownScroll.current = x;
+      el.scrollLeft = x;
+    };
+    follow();
+    return playhead.subscribe(follow);
+  }, [playhead, pps, viewW]);
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
     if (ownScroll.current !== null && Math.abs(el.scrollLeft - ownScroll.current) < 1.5) return;
     ownScroll.current = null;
     editor.closeSource();
-    editor.setPlayhead(el.scrollLeft / ppsRef.current);
+    editor.setPlayhead(el.scrollLeft / ppsRef.current, true);
   };
 
   // Two fingers zoom around the playhead; Ctrl+wheel does the same with a mouse or trackpad.

@@ -25,20 +25,28 @@ export function usePlayback(editor: Editor, volume: number, transparent: boolean
     engine.current?.resize();
   }, [width, height]);
 
-  const clock = useRef({ time: editor.ui.playhead, started: performance.now() });
-  const position = useRef(editor.ui.playhead);
-  const published = useRef(editor.ui.playhead);
+  const { playhead } = editor;
+  const position = useRef(playhead.get());
+  const clock = useRef({ time: position.current, started: performance.now() });
   const interval = useRef<PlayRange | null>(null);
+  /** Whether the clock is moving: playing, and not waiting for a clip to have something to play. */
+  const running = useRef(false);
+
+  // A seek reaches the engine straight from the event that made it, without waiting for a render.
+  useEffect(() => playhead.onSeek((time) => {
+    const { editor, playing, volume, transparent } = current.current;
+    if (playing && interval.current) { interval.current = null; setPlaying(false); }
+    position.current = time;
+    clock.current = { time, started: performance.now() };
+    // The next tick starts the clock again once the new position has something to play.
+    running.current = false;
+    engine.current?.update({ project: editor.project, time, playing: false, volume, transparent });
+  }), [playhead]);
 
   useEffect(() => {
-    // UI publications acknowledge the clock; external seeks re-anchor it.
-    if (!playing || editor.ui.playhead !== published.current) {
-      if (playing && interval.current) { interval.current = null; setPlaying(false); }
-      position.current = editor.ui.playhead;
-      clock.current = { time: editor.ui.playhead, started: performance.now() };
-    }
-    engine.current?.update({ project: editor.project, time: position.current, playing, volume, transparent });
-  }, [editor.project, editor.ui.playhead, playing, volume, transparent]);
+    if (!playing) position.current = playhead.get();
+    engine.current?.update({ project: editor.project, time: position.current, playing: playing && running.current, volume, transparent });
+  }, [editor.project, playhead, playing, volume, transparent]);
 
   // A source previewing from the Media panel takes over the player and its Space key.
   const { setPlaying: share } = editor;
@@ -58,7 +66,6 @@ export function usePlayback(editor: Editor, volume: number, transparent: boolean
         if (cancelled) return;
         interval.current = intervalRequest;
         position.current = intervalRequest.start;
-        published.current = intervalRequest.start;
         clock.current = { time: intervalRequest.start, started: performance.now() };
         setPlaying(true);
       } catch (error) { if (!cancelled) setStatus(error instanceof Error ? error.message : translate('audioCouldNotStart')); }
@@ -70,40 +77,38 @@ export function usePlayback(editor: Editor, volume: number, transparent: boolean
   useEffect(() => {
     if (!playing) return;
     clock.current = { time: position.current, started: performance.now() };
-    let lastPublished = 0;
     let frame = 0;
     const tick = (now: number) => {
       const { editor, volume, transparent } = current.current;
       const range = interval.current ?? editor.range;
       // A seek while playing waits for its frame: the playhead holds and the sound pauses meanwhile.
       if (engine.current?.waiting()) {
+        running.current = false;
         clock.current = { time: position.current, started: now };
         engine.current.update({ project: editor.project, time: position.current, playing: false, volume, transparent });
         frame = requestAnimationFrame(tick);
         return;
       }
+      // The clock starts from the frame the wait ended on, so nothing plays during the wait.
+      if (!running.current) { running.current = true; clock.current = { time: position.current, started: now }; }
       const next = Math.max(range.start, Math.min(range.end, clock.current.time + (now - clock.current.started) / 1000));
       position.current = next;
       engine.current?.update({ project: editor.project, time: next, playing: next < range.end, volume, transparent });
-      if (now - lastPublished >= 100 || next >= range.end) {
-        lastPublished = now;
-        published.current = next;
-        editor.setPlayhead(next);
-      }
+      editor.advancePlayhead(next, next >= range.end);
       if (next >= range.end) { interval.current = null; setPlaying(false); }
       else frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
+    return () => { cancelAnimationFrame(frame); running.current = false; };
   }, [playing]);
 
   const toggle = useCallback(async () => {
     const { editor, playing } = current.current;
     interval.current = null;
-    if (playing) { published.current = position.current; editor.setPlayhead(position.current); setPlaying(false); return; }
+    if (playing) { editor.advancePlayhead(position.current, true); setPlaying(false); return; }
     try {
       await engine.current?.resumeAudio();
-      if (editor.ui.playhead >= editor.range.end) editor.setPlayhead(editor.range.start);
+      if (editor.playhead.get() >= editor.range.end) editor.setPlayhead(editor.range.start);
       setPlaying(true);
     } catch (error) { setStatus(error instanceof Error ? error.message : translate('audioCouldNotStart')); }
   }, []);

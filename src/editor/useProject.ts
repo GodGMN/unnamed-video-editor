@@ -9,8 +9,11 @@ import { SEED_SELECTION } from './seed';
 import { createProject, listProjects, saveProject, selectProject } from './storage';
 import { t as translate } from '../i18n/core';
 import { reportError } from '../toast/store';
+import { Playhead } from './playhead';
 
 const SAVE_DELAY_MS = 250;
+/** Milliseconds between copies of a moving playhead into `ui.playhead`, each of which re-renders the editor. */
+const PLAYHEAD_COPY_MS = 100;
 
 const initialUi: EditorUi = {
   sel: { kind: 'clip', id: SEED_SELECTION },
@@ -176,10 +179,27 @@ export function useProject(id: string, initial: Project, draft = false) {
   const rangeRef = useRef(range);
   rangeRef.current = range;
 
+  const playheadRef = useRef<Playhead | null>(null);
+  const playhead = playheadRef.current ??= new Playhead(ui.playhead);
+  const copy = useRef({ timer: 0, at: 0 });
+  /** Copies the playhead into `ui.playhead`: at once, or with `soon` no more often than every `PLAYHEAD_COPY_MS`. */
+  const copyPlayhead = useCallback((soon = false) => {
+    const state = copy.current;
+    const wait = soon ? PLAYHEAD_COPY_MS - (performance.now() - state.at) : 0;
+    if (wait > 0) { state.timer ||= window.setTimeout(() => copyPlayhead(), wait); return; }
+    clearTimeout(state.timer);
+    state.timer = 0;
+    state.at = performance.now();
+    setUi((u) => (u.playhead === playhead.get() ? u : { ...u, playhead: playhead.get() }));
+  }, [playhead]);
+  useEffect(() => () => clearTimeout(copy.current.timer), []);
+
   // Pull the playhead into range when the lock changes or the locked clip is trimmed.
   useLayoutEffect(() => {
-    if (range) setUi((u) => (u.playhead === clamp(u.playhead, range) ? u : { ...u, playhead: clamp(u.playhead, range) }));
-  }, [range]);
+    if (!range || playhead.get() === clamp(playhead.get(), range)) return;
+    playhead.seek(clamp(playhead.get(), range));
+    copyPlayhead();
+  }, [range, playhead, copyPlayhead]);
 
   const actions = useMemo(() => {
     const edit = (fn: (p: Project) => Project) => setProject((p) => (p ? settle(fn(p)) : p));
@@ -189,7 +209,9 @@ export function useProject(id: string, initial: Project, draft = false) {
         if (!range) return;
         const start = Math.max(from, range.start), end = Math.min(to, range.end);
         if (end <= start) return;
-        setUi(ui => ({ ...ui, source: null, playhead: start }));
+        setUi(ui => ({ ...ui, source: null }));
+        playhead.seek(start);
+        copyPlayhead();
         setIntervalPlaybackRequest({ start, end });
       },
       renameProject: (name: string) => edit((p) => ({ ...p, name })),
@@ -312,7 +334,16 @@ export function useProject(id: string, initial: Project, draft = false) {
         setProject(moveClip(snapshot, id, start, others, trackShift)),
       setTool: (tool: Tool) => setUi((u) => ({ ...u, tool })),
       setScrub: (scrub: number) => setUi((u) => ({ ...u, scrub })),
-      setPlayhead: (playhead: number) => setUi((u) => ({ ...u, playhead: rangeRef.current ? clamp(playhead, rangeRef.current) : playhead })),
+      /** Moves the playhead, e.g. on a click. `live` is for a drag in progress: the preview follows every move, the editor a few times a second. */
+      setPlayhead: (time: number, live = false) => {
+        playhead.seek(rangeRef.current ? clamp(time, rangeRef.current) : time);
+        copyPlayhead(live);
+      },
+      /** Playback moved the playhead to `time`. `settled` when it stops there. */
+      advancePlayhead: (time: number, settled = false) => {
+        playhead.advance(time);
+        copyPlayhead(!settled);
+      },
       /** Double-click: locks the playhead to a clip's range. */
       lockTo: (id: string) => setUi((u) => ({ ...u, lockClip: id, source: null, menu: null })),
       /** Plays a Media item in the preview on its own, without touching the timeline. */
@@ -335,7 +366,7 @@ export function useProject(id: string, initial: Project, draft = false) {
       updateVideoClip: (id: string, patch: Partial<VideoClip>) => {
         edit(p => {
           const clip = findVideoClip(p, id);
-          return clip ? patchClip(p, id, autoKeyframePatch(clip, patch, uiRef.current.playhead, p.output.fps)) : p;
+          return clip ? patchClip(p, id, autoKeyframePatch(clip, patch, playhead.get(), p.output.fps)) : p;
         });
       },
       updateAudioClip: (id: string, patch: Partial<AudioClip>) => edit((p) => patchClip(p, id, patch)),
@@ -382,7 +413,7 @@ export function useProject(id: string, initial: Project, draft = false) {
         return t.kind === 'audio' ? patchTrack(p, id, { muted: !t.muted }) : patchTrack(p, id, { hidden: !t.hidden });
       }),
     };
-  }, [persist, setProject, amendProject, hasMedia]);
+  }, [persist, setProject, amendProject, hasMedia, playhead, copyPlayhead]);
 
   useEffect(() => { setUi(u => reconcileUi(project, u)); }, [project]);
   useEffect(() => {
@@ -398,7 +429,7 @@ export function useProject(id: string, initial: Project, draft = false) {
   }, [undo, redo]);
 
   if (!project || !layout || !range) return null;
-  return { project, intervalPlaybackRequest, playing, setPlaying, ui, layout, range, saveState, flush, undo, redo, canUndo, canRedo, ...actions };
+  return { project, intervalPlaybackRequest, playing, setPlaying, ui, playhead, layout, range, saveState, flush, undo, redo, canUndo, canRedo, ...actions };
 }
 
 export type Editor = NonNullable<ReturnType<typeof useProject>>;
