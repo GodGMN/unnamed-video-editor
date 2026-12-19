@@ -16,7 +16,11 @@ interface Entry {
   shared: boolean;
 }
 /** `transparent` leaves uncovered and keyed-out pixels clear, so the stage's transparency grid shows through. */
-interface Request { project: Project; time: number; playing: boolean; volume: number; transparent: boolean }
+interface Request {
+  project: Project; time: number; playing: boolean; volume: number; transparent: boolean;
+  /** The playhead is being dragged: each audio clip under it plays a short piece from there. */
+  scrub?: boolean;
+}
 /** Why a source can't play: its file is gone, or it failed to decode. */
 type Unavailable = { missing: true } | { missing: false; error: string };
 
@@ -72,7 +76,11 @@ export class PlaybackEngine {
   }
 
   update(request: Request) {
-    this.latest = request;
+    // The engine repeats its latest request when a clip finishes loading. A piece of sound plays once.
+    const scrub = !!request.scrub && !request.playing && request.volume > 0;
+    this.latest = request.scrub ? { ...request, scrub: false } : request;
+    // A drag is a user gesture, so the audio context may start here as it does on play.
+    if (scrub) { this.context ??= new AudioContext(); if (this.context.state === 'suspended') void this.context.resume().catch(() => undefined); }
     const { project, time, playing } = request;
     const under: { clip: MediaClip; audio: boolean }[] = [];
     const upcoming: { clip: MediaClip; audio: boolean }[] = [];
@@ -88,7 +96,7 @@ export class PlaybackEngine {
     const active = new Set(under.map(({ clip }) => clip.id));
     for (const { clip, audio } of under) {
       if (!audio && !this.entries.has(clip.id)) this.inherit(clip, active);
-      this.prepare(clip, audio, time, playing);
+      this.prepare(clip, audio, time, playing, scrub);
     }
     // Keep the next clips warm, without opening every decoder on a long timeline.
     // A cut continuing the clip under the playhead needs none: it takes over that clip's decoder.
@@ -130,7 +138,7 @@ export class PlaybackEngine {
     }
   }
 
-  private prepare(clip: MediaClip, audio: boolean, time: number, playing: boolean) {
+  private prepare(clip: MediaClip, audio: boolean, time: number, playing: boolean, scrub = false) {
     if (this.unavailable.has(clip.mediaId)) return;
     let entry = this.entries.get(clip.id);
     if (entry && entry.mediaId !== clip.mediaId) { this.release(clip.id); entry = undefined; }
@@ -150,6 +158,7 @@ export class PlaybackEngine {
     // Too fast to follow by ear: the clip previews silent.
     if (clipSpeed(sound) > SPEED_PREVIEW_AUDIO_MAX) { entry.voice.stop(); return; }
     entry.voice.sync(this.context, sound, target, playing, playing ? request.volume * audioGain(request.project, sound, request.time) : 0);
+    if (scrub && this.context) entry.voice.scrub(this.context, sound, target, request.volume * audioGain(request.project, sound, request.time));
   }
 
   private async load(entry: Entry) {

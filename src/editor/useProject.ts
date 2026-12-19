@@ -336,7 +336,7 @@ export function useProject(id: string, initial: Project, draft = false) {
       setScrub: (scrub: number) => setUi((u) => ({ ...u, scrub })),
       /** Moves the playhead, e.g. on a click. `live` is for a drag in progress: the preview follows every move, the editor a few times a second. */
       setPlayhead: (time: number, live = false) => {
-        playhead.seek(rangeRef.current ? clamp(time, rangeRef.current) : time);
+        playhead.seek(rangeRef.current ? clamp(time, rangeRef.current) : time, live);
         copyPlayhead(live);
       },
       /** Playback moved the playhead to `time`. `settled` when it stops there. */
