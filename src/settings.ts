@@ -5,16 +5,21 @@ export type PreviewResolution = 360 | 540 | 720 | 'full';
 
 export interface Settings {
   previewResolution: PreviewResolution;
+  /** Whether dragging the playhead plays the sound under it. */
+  scrubAudio: boolean;
 }
 
 const KEY = 'settings';
-const DEFAULTS: Settings = { previewResolution: 540 };
+const DEFAULTS: Settings = { previewResolution: 540, scrubAudio: true };
 const RESOLUTIONS: PreviewResolution[] = [360, 540, 720, 'full'];
 
 function read(): Settings {
   try {
     const saved: Partial<Settings> = JSON.parse(localStorage.getItem(KEY) ?? '{}');
-    return { previewResolution: RESOLUTIONS.includes(saved.previewResolution!) ? saved.previewResolution! : DEFAULTS.previewResolution };
+    return {
+      previewResolution: RESOLUTIONS.includes(saved.previewResolution!) ? saved.previewResolution! : DEFAULTS.previewResolution,
+      scrubAudio: typeof saved.scrubAudio === 'boolean' ? saved.scrubAudio : DEFAULTS.scrubAudio,
+    };
   } catch { return DEFAULTS; }
 }
 

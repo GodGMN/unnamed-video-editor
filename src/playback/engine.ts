@@ -16,7 +16,11 @@ interface Entry {
   shared: boolean;
 }
 /** `transparent` leaves uncovered and keyed-out pixels clear, so the stage's transparency grid shows through. */
-interface Request { project: Project; time: number; playing: boolean; volume: number; transparent: boolean }
+interface Request {
+  project: Project; time: number; playing: boolean; volume: number; transparent: boolean;
+  /** The playhead is being dragged: each audio clip under it plays a short piece from there. */
+  scrub?: boolean;
+}
 /** Why a source can't play: its file is gone, or it failed to decode. */
 type Unavailable = { missing: true } | { missing: false; error: string };
 
@@ -34,6 +38,11 @@ function unavailableMessage(problems: Map<string, Unavailable>, project: Project
   if (missing.length === 1) errors.unshift(translate('sourceFileIsMissingImportYourOwnMediaTo', { value1: quoted(missing) }));
   if (missing.length > 1) errors.unshift(translate('sourceFilesAreMissingImportYourOwnMediaTo', { value1: quoted(missing) }));
   return errors.join(' ');
+}
+
+/** Whether `next` is a cut of the same file that starts, on the timeline and in the file, where `clip` ends. */
+function continues(clip: MediaClip, next: MediaClip) {
+  return clip.mediaId === next.mediaId && Math.abs(clipEnd(clip) - next.start) < 1e-3 && Math.abs(clip.outS - next.inS) < 1e-3;
 }
 
 /** Clips starting within this many seconds are prepared ahead of the playhead. */
@@ -67,22 +76,33 @@ export class PlaybackEngine {
   }
 
   update(request: Request) {
-    this.latest = request;
+    // The engine repeats its latest request when a clip finishes loading. A piece of sound plays once.
+    const scrub = !!request.scrub && !request.playing && request.volume > 0;
+    this.latest = request.scrub ? { ...request, scrub: false } : request;
+    // A drag is a user gesture, so the audio context may start here as it does on play.
+    if (scrub) { this.context ??= new AudioContext(); if (this.context.state === 'suspended') void this.context.resume().catch(() => undefined); }
     const { project, time, playing } = request;
-    const active = new Set<string>();
+    const under: { clip: MediaClip; audio: boolean }[] = [];
     const upcoming: { clip: MediaClip; audio: boolean }[] = [];
     for (const track of project.tracks) {
       if (track.kind === 'text' || (track.kind === 'video' ? track.hidden : track.muted)) continue;
       for (const clip of track.clips) {
         // Its file isn't stored yet, so it plays as a gap until the import finishes.
         if (project.media[clip.mediaId]?.importing) continue;
-        if (time >= clip.start && time < clipEnd(clip)) {
-          active.add(clip.id);
-          this.prepare(clip, track.kind === 'audio', time, playing);
-        } else if (clip.start > time && clip.start <= time + WARM_AHEAD) upcoming.push({ clip, audio: track.kind === 'audio' });
+        if (time >= clip.start && time < clipEnd(clip)) under.push({ clip, audio: track.kind === 'audio' });
+        else if (clip.start > time && clip.start <= time + WARM_AHEAD) upcoming.push({ clip, audio: track.kind === 'audio' });
       }
     }
+    const active = new Set(under.map(({ clip }) => clip.id));
+    for (const { clip, audio } of under) {
+      if (!audio && !this.entries.has(clip.id)) this.inherit(clip, active);
+      this.prepare(clip, audio, time, playing, scrub);
+    }
     // Keep the next clips warm, without opening every decoder on a long timeline.
+    // A cut continuing the clip under the playhead needs none: it takes over that clip's decoder.
+    const decoded = (clip: MediaClip) => { const media = project.media[clip.mediaId]; return !!media && !media.still && !media.animation; };
+    const continued = (next: MediaClip) => decoded(next) && under.some(({ clip, audio }) => !audio && this.entries.has(clip.id) && continues(clip, next));
+    for (let i = upcoming.length - 1; i >= 0; i--) if (!upcoming[i].audio && continued(upcoming[i].clip)) upcoming.splice(i, 1);
     upcoming.sort((a, b) => a.clip.start - b.clip.start);
     const warm = new Set<string>();
     for (const { clip, audio } of upcoming.slice(0, WARM_LIMIT)) {
@@ -101,7 +121,24 @@ export class PlaybackEngine {
     this.draw();
   }
 
-  private prepare(clip: MediaClip, audio: boolean, time: number, playing: boolean) {
+  /**
+   * Hands `clip` the decoder of a neighbouring cut of the same file that the playhead has left.
+   * It is already at the cut, so the picture carries on without opening and seeking a new one.
+   */
+  private inherit(clip: MediaClip, active: Set<string>) {
+    for (const track of this.latest!.project.tracks) {
+      if (track.kind !== 'video') continue;
+      for (const other of track.clips) {
+        const entry = this.entries.get(other.id);
+        if (!(entry?.frames instanceof FrameCache) || active.has(other.id) || !(continues(other, clip) || continues(clip, other))) continue;
+        this.entries.delete(other.id);
+        this.entries.set(clip.id, entry);
+        return;
+      }
+    }
+  }
+
+  private prepare(clip: MediaClip, audio: boolean, time: number, playing: boolean, scrub = false) {
     if (this.unavailable.has(clip.mediaId)) return;
     let entry = this.entries.get(clip.id);
     if (entry && entry.mediaId !== clip.mediaId) { this.release(clip.id); entry = undefined; }
@@ -121,6 +158,7 @@ export class PlaybackEngine {
     // Too fast to follow by ear: the clip previews silent.
     if (clipSpeed(sound) > SPEED_PREVIEW_AUDIO_MAX) { entry.voice.stop(); return; }
     entry.voice.sync(this.context, sound, target, playing, playing ? request.volume * audioGain(request.project, sound, request.time) : 0);
+    if (scrub && this.context) entry.voice.scrub(this.context, sound, target, request.volume * audioGain(request.project, sound, request.time));
   }
 
   private async load(entry: Entry) {

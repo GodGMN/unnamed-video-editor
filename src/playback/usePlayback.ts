@@ -2,6 +2,7 @@ import { t as translate } from '../i18n/core';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Editor, PlayRange } from '../editor/useProject';
 import { PlaybackEngine } from './engine';
+import { useSettings } from '../settings';
 
 /** `width`×`height` is the canvas size; decoders follow it. */
 export function usePlayback(editor: Editor, volume: number, transparent: boolean, { width, height }: { width: number; height: number }) {
@@ -9,8 +10,9 @@ export function usePlayback(editor: Editor, volume: number, transparent: boolean
   const engine = useRef<PlaybackEngine | null>(null);
   const [playing, setPlaying] = useState(false);
   const [status, setStatus] = useState('');
-  const current = useRef({ editor, playing, volume, transparent });
-  current.current = { editor, playing, volume, transparent };
+  const { scrubAudio } = useSettings();
+  const current = useRef({ editor, playing, volume, transparent, scrubAudio });
+  current.current = { editor, playing, volume, transparent, scrubAudio };
 
   useEffect(() => {
     const instance = new PlaybackEngine(canvas.current!, setStatus);
@@ -33,14 +35,15 @@ export function usePlayback(editor: Editor, volume: number, transparent: boolean
   const running = useRef(false);
 
   // A seek reaches the engine straight from the event that made it, without waiting for a render.
-  useEffect(() => playhead.onSeek((time) => {
-    const { editor, playing, volume, transparent } = current.current;
+  useEffect(() => playhead.onSeek((time, live) => {
+    const { editor, playing, volume, transparent, scrubAudio } = current.current;
     if (playing && interval.current) { interval.current = null; setPlaying(false); }
     position.current = time;
     clock.current = { time, started: performance.now() };
     // The next tick starts the clock again once the new position has something to play.
     running.current = false;
-    engine.current?.update({ project: editor.project, time, playing: false, volume, transparent });
+    // A drag plays the sound it passes over. A playing preview pauses on the seek first, so it stays silent.
+    engine.current?.update({ project: editor.project, time, playing: false, volume, transparent, scrub: live && scrubAudio && !playing });
   }), [playhead]);
 
   useEffect(() => {

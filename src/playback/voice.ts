@@ -18,6 +18,14 @@ const RESYNC = 0.08;
 const KEEP = 0.25;
 /** Milliseconds between decoder restarts while a paused playhead is dragged around. */
 const RESTART_GAP = 80;
+/** Seconds of sound each position of a dragged playhead plays. */
+const SCRUB_LENGTH = 0.09;
+/** Seconds a scrub piece takes to fade in and out, so pieces don't click. */
+const SCRUB_FADE = 0.012;
+/** Milliseconds a dragged position waits for its sound to decode before it is too late to play it. */
+const SCRUB_PATIENCE = 150;
+/** Seconds of source the sound may trail a fast drag by: decoded sound this close plays in its place. */
+const SCRUB_REACH = 0.75;
 
 /** Joins consecutive decoded buffers into one. */
 function join(parts: WrappedAudioBuffer[]): WrappedAudioBuffer {
@@ -67,6 +75,12 @@ export class Voice {
   private speed = 1;
   private until = Infinity;
   private disposed = false;
+  /** The dragged position waiting to sound, in source seconds, with the level and when it was asked for. */
+  private scrubbed: { context: AudioContext; time: number; level: number; asked: number } | null = null;
+  /** The audio-clock time the scrub piece now sounding ends at. */
+  private scrubEnds = 0;
+  private scrubTimer = 0;
+  private scrubNodes = new Set<AudioBufferSourceNode>();
 
   /** `refresh` asks for another `sync` once something it waited on has loaded. */
   constructor(input: Input, private refresh: () => void, private failed: (error: unknown) => void) {
@@ -107,10 +121,65 @@ export class Voice {
     this.route(context, clip, speed);
     this.gain.gain.setTargetAtTime(level, context.currentTime, 0.01);
     if (!playing || this.loading(clip)) { this.silence(); return; }
+    this.stopScrub();
     const now = context.currentTime;
     if (this.anchor && Math.abs(this.anchor.context + (time - this.anchor.source) / speed - now) > RESYNC) this.silence();
     this.anchor ??= { context: now, source: time };
     for (const piece of this.pieces) if (!this.queued.has(piece)) this.queue(context, piece);
+  }
+
+  /**
+   * The playhead was dragged to `time`: plays a short piece of the clip from there at `level`, as
+   * tape does when it is pulled past the head. Follow it with nothing and it stops by itself.
+   */
+  scrub(context: AudioContext, clip: AudioClip, time: number, level: number) {
+    if (this.disposed || level <= 0 || time >= clip.outS) return;
+    this.scrubbed = { context, time, level, asked: performance.now() };
+    this.playScrub();
+  }
+
+  /** Plays the waiting position once its sound is decoded and the piece before it is over. */
+  private playScrub() {
+    const wanted = this.scrubbed;
+    if (!wanted || this.disposed) return;
+    if (performance.now() - wanted.asked > SCRUB_PATIENCE) { this.scrubbed = null; return; }
+    const { context } = wanted, now = context.currentTime;
+    // One piece at a time. The newest position waits for the one sounding, and replaces any that waited.
+    if (now < this.scrubEnds - SCRUB_FADE) {
+      if (!this.scrubTimer) this.scrubTimer = window.setTimeout(() => { this.scrubTimer = 0; this.playScrub(); }, (this.scrubEnds - SCRUB_FADE - now) * 1000);
+      return;
+    }
+    // A fast drag outruns the decoder: sound decoded a little behind the playhead stands in for it.
+    const piece = this.pieces.find((p) => wanted.time >= p.timestamp - 1e-3 && wanted.time < p.timestamp + p.duration)
+      ?? [...this.pieces].reverse().find((p) => p.timestamp <= wanted.time && wanted.time - p.timestamp - p.duration < SCRUB_REACH * this.speed);
+    // Not decoded yet: the decoder calls back when it is.
+    if (!piece) return;
+    this.scrubbed = null;
+    const offset = Math.min(Math.max(0, wanted.time - piece.timestamp), Math.max(0, piece.duration - SCRUB_LENGTH * this.speed));
+    const length = Math.min(SCRUB_LENGTH * this.speed, piece.duration - offset, this.until - piece.timestamp - offset);
+    if (length < 2 * SCRUB_FADE * this.speed) return;
+    const seconds = length / this.speed;
+    const node = context.createBufferSource(), envelope = context.createGain();
+    node.buffer = piece.buffer;
+    node.playbackRate.value = this.speed;
+    envelope.gain.setValueAtTime(0, now);
+    envelope.gain.linearRampToValueAtTime(wanted.level, now + SCRUB_FADE);
+    envelope.gain.setValueAtTime(wanted.level, now + seconds - SCRUB_FADE);
+    envelope.gain.linearRampToValueAtTime(0, now + seconds);
+    node.connect(envelope).connect(context.destination);
+    node.onended = () => { node.disconnect(); envelope.disconnect(); this.scrubNodes.delete(node); };
+    node.start(now, offset, length);
+    this.scrubNodes.add(node);
+    this.scrubEnds = now + seconds;
+  }
+
+  private stopScrub() {
+    this.scrubbed = null;
+    clearTimeout(this.scrubTimer);
+    this.scrubTimer = 0;
+    for (const node of this.scrubNodes) { node.onended = null; node.stop(); node.disconnect(); }
+    this.scrubNodes.clear();
+    this.scrubEnds = 0;
   }
 
   /** Whether playback at `time` would sound right away, or has nothing to wait for. */
@@ -120,7 +189,11 @@ export class Voice {
   }
 
   /** Stops the sound; what is decoded stays for the next start. */
-  stop() { this.silence(); }
+  stop() {
+    this.silence();
+    // A scrub piece already sounding fades out by itself; cutting it short would click.
+    this.scrubbed = null;
+  }
 
   private loading(clip: AudioClip) { return stretches(clip) && (this.stretch === null || this.stretch === 'loading'); }
 
@@ -158,12 +231,14 @@ export class Voice {
           parts = [];
           this.pieces.push(piece);
           this.decodedTo = piece.timestamp + piece.duration;
+          this.playScrub();
         };
         // Once it has enough it rests until a whole piece is missing, so pieces stay whole while playing.
         let filling = true;
         while (live()) {
           if (this.decodedTo >= this.want) filling = false;
-          else if (this.decodedTo < this.want - PIECE * this.speed) filling = true;
+          // The clip's last stretch is shorter than a piece and still has to be decoded: playback waits for it.
+          else if (this.decodedTo < this.want - PIECE * this.speed || this.want >= this.until) filling = true;
           if (!filling) {
             await new Promise<void>((resolve) => { this.wake = resolve; });
             continue;
@@ -241,6 +316,7 @@ export class Voice {
     this.generation++;
     clearTimeout(this.timer);
     this.silence();
+    this.stopScrub();
     this.wake?.();
     this.pieces = [];
     this.gain?.disconnect();

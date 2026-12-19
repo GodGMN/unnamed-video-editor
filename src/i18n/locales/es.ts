@@ -250,6 +250,7 @@ export const es: Record<TranslationKey, Message> = {
   "settings": "Ajustes",
   "savedInThisBrowserForEveryProject": "Se guardan en este navegador para todos los proyectos.",
   "previewResolution": "Resolución de la vista previa",
+  "soundWhileScrubbing": "Sonido al arrastrar el cabezal",
   "lowerResolutionsKeepPlaybackSmoothOnSlowerMachinesExport": "Las resoluciones más bajas mantienen la reproducción fluida en equipos lentos. La exportación siempre se renderiza al tamaño de salida completo.",
   "madeBy": "Hecho por",
   "sourceCodeOnGitHub": "Código fuente en GitHub",
