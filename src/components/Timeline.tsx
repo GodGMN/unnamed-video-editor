@@ -4,9 +4,9 @@ import { useT } from '../i18n';
 import { t as translate, formatNumber } from '../i18n/core';
 import { PreviewStrip, useMediaPreview } from '../media/PreviewStrip';
 import type { DragEvent, KeyboardEvent, MouseEvent, PointerEvent } from 'react';
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_TRANSITION, GAIN_MAX_DB, GAIN_MIN_DB, MIN_SPLIT_PIECE, MISSING_MEDIA, PPS, STILL_DURATION, TRANSITION_NAMES, acceptsMedia, audioFor, canRemoveTrack, clipKind, curveName, dbToFader, dbToGain, faderToDb, fmtDb, edgeTargets, findClip, findMediaClip, isLinked, isMediaClip, movingGroup, partnersOf, pickedPair, removeTrack as removeTrackModel, clipDuration, clipEnd, clipSpeed, toTimeline, mediaDropStart, snapClipStart, snapEdge, trimClipEdge } from '../editor/model';
-import type { AudioClip, Clip, ClipKind, Fades, ClipSelection, MediaClip, Project, TextClip, TransitionType, Track, VideoClip } from '../editor/model';
+import type { AudioClip, Clip, ClipKind, Fades, ClipSelection, Media, MediaClip, Project, TextClip, TransitionType, Track, VideoClip } from '../editor/model';
 import type { Editor } from '../editor/useProject';
 import { useDrag } from '../editor/useProject';
 import { MEDIA_MIME, mediaDrag } from '../media/drag';
@@ -111,6 +111,14 @@ export function Timeline({ editor, onDropFiles }: { editor: Editor; onDropFiles:
   const { project, ui, layout, select, setTool, setPlayhead, unlock, toggleTrack, openMenu, closeMenu, deleteSelection } = editor;
   const focus = ui.lockClip ? layout.clips[ui.lockClip] : undefined;
   const focused = !!focus;
+  // Clip views are memoized, so their handlers read the editor as it is when they run, not as it was when they rendered.
+  const live = useRef(editor);
+  live.current = editor;
+  const picked = new Set(ui.picked.map((x) => x.id));
+  const selectedClip = ui.sel && ui.sel.kind !== 'trans' ? findMediaClip(project, ui.sel.id)?.clip : undefined;
+  /** Whether the selection, of kind `kind`, is a linked partner of `clip`. */
+  const partnerOf = (clip: MediaClip, kind: 'clip' | 'audio') =>
+    !!selectedClip && ui.sel!.kind === kind && clip.linked && clip.linkId !== null && selectedClip.linkId === clip.linkId;
   const rootRef = useRef<HTMLElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -296,12 +304,12 @@ export function Timeline({ editor, onDropFiles }: { editor: Editor; onDropFiles:
       top: Math.max(8, Math.min(e.clientY - r.top + 4, root.offsetHeight - height)),
     };
   };
-  const onContextMenu = (kind: ClipKind, id: string) => (e: MouseEvent) => {
+  const onClipMenu = useCallback((kind: ClipKind, id: string, e: MouseEvent) => {
     const spot = menuSpot(e, 290);
     if (!spot) return;
     setTrackMenu(null);
     openMenu({ kind, id, ...spot });
-  };
+  }, [openMenu]);
   const onTrackMenu = (id: string) => (e: MouseEvent) => {
     const spot = menuSpot(e, 120);
     if (!spot) return;
@@ -438,7 +446,9 @@ export function Timeline({ editor, onDropFiles }: { editor: Editor; onDropFiles:
   const minor = tickStep(pps, 8);
   const major = tickStep(pps, 70);
   const hours = lastTick >= 3600;
-  const drawn: ViewWindow = { from: scrollX - (viewW || 2000), to: scrollX + 2 * (viewW || 2000) + step.current };
+  const drawnFrom = scrollX - (viewW || 2000), drawnTo = scrollX + 2 * (viewW || 2000) + step.current;
+  // The same object until the window moves, so clips that read it aren't re-rendered by it.
+  const drawn: ViewWindow = useMemo(() => ({ from: drawnFrom, to: drawnTo }), [drawnFrom, drawnTo]);
   const firstTick = Math.max(0, Math.floor(drawn.from / pps / major) * major);
   for (let s = firstTick; s <= Math.min(lastTick, drawn.to / pps + major); s += minor) {
     const labelled = s % major === 0;
@@ -505,6 +515,7 @@ export function Timeline({ editor, onDropFiles }: { editor: Editor; onDropFiles:
 
             {project.tracks.map((t) => {
               const insets = t.kind === 'text' ? null : overlapInsets(t.clips);
+              const media = (c: MediaClip) => project.media[c.mediaId] ?? MISSING_MEDIA;
               return (
               <div key={t.id} className='track' onDragOver={(e) => onTrackDragOver(e, t)} onDrop={(e) => onTrackDrop(e, t)}
                 onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) { setDropTarget(null); setGhost(null); } }}
@@ -516,13 +527,14 @@ export function Timeline({ editor, onDropFiles }: { editor: Editor; onDropFiles:
                 data-track-id={t.id} style={{ height: TRACK_H[t.kind], ['--track-h' as string]: `${TRACK_H[t.kind]}px`, opacity: isOff(t) ? 0.35 : 1 }}>
                 {t.kind === 'text' && (
                   <>
-                    {t.clips.map((c) => <TextClipView key={c.id} editor={editor} pps={pps} snapping={snapping} clip={c} onMenu={onContextMenu('text', c.id)} />)}
+                    {t.clips.map((c) => <TextClipView key={c.id} live={live} pps={pps} snapping={snapping} clip={c} selected={picked.has(c.id)} onMenu={onClipMenu} />)}
                     <TrimHandles pps={pps} editor={editor} clips={t.clips} snapping={snapping} onGuide={setSnapGuide} />
                   </>
                 )}
                 {t.kind === 'video' && (
                   <>
-                    {t.clips.map((c) => <VideoClipView key={c.id} editor={editor} pps={pps} snapping={snapping} clip={c} inset={insets!.get(c.id)} showKeys={showKeys} onMenu={onContextMenu('clip', c.id)} />)}
+                    {t.clips.map((c) => <VideoClipView key={c.id} live={live} pps={pps} snapping={snapping} clip={c} media={media(c)} selected={picked.has(c.id)} partner={partnerOf(c, 'audio')}
+                      insetHead={insets!.get(c.id)?.head} insetTail={insets!.get(c.id)?.tail} showKeys={showKeys} onMenu={onClipMenu} />)}
                     <Transitions pps={pps} editor={editor} clips={t.clips} dropTarget={dropTarget} />
                     <TrimHandles pps={pps} editor={editor} clips={t.clips} snapping={snapping} onGuide={setSnapGuide} />
                   </>
@@ -530,7 +542,8 @@ export function Timeline({ editor, onDropFiles }: { editor: Editor; onDropFiles:
                 {t.kind === 'audio' && (
                   <>
                     {t.clips.map((c) => (
-                      <AudioClipView key={c.id} editor={editor} pps={pps} snapping={snapping} clip={c} inset={insets!.get(c.id)} onMenu={onContextMenu('audio', c.id)} />
+                      <AudioClipView key={c.id} live={live} pps={pps} snapping={snapping} clip={c} media={media(c)} selected={picked.has(c.id)} partner={partnerOf(c, 'clip')}
+                        insetTail={insets!.get(c.id)?.tail} onMenu={onClipMenu} />
                     ))}
                     {overlapsOf(t.clips).map((o) => (
                       <span key={o.from.id} className="overlap-band audio" style={{ left: o.start * pps + 1, width: (o.end - o.start) * pps - 2 }} aria-hidden="true" />
@@ -577,9 +590,12 @@ const additive = (e: { ctrlKey: boolean; metaKey: boolean }) => e.ctrlKey || e.m
 const clickClip = (editor: Editor, clip: ClipSelection) => (e: MouseEvent) =>
   additive(e) ? editor.togglePick(clip) : editor.select(clip);
 
+/** The newest editor, for a handler that may run long after the render that made it. */
+type Live = { readonly current: Editor };
+
 /** Double-clicking a clip locks the playhead to it. */
-const lockClip = (editor: Editor, id: string) => (e: MouseEvent) => {
-  if (editor.ui.tool === 'select' && !additive(e)) editor.lockTo(id);
+const lockClip = (live: Live, id: string) => (e: MouseEvent) => {
+  if (live.current.ui.tool === 'select' && !additive(e)) live.current.lockTo(id);
 };
 
 const isPicked = ({ ui }: Editor, id: string) => ui.picked.some((x) => x.id === id);
@@ -588,10 +604,11 @@ const isPicked = ({ ui }: Editor, id: string) => ui.picked.some((x) => x.id === 
  * Dragging a clip moves it with its linked partners. Dragging one of several picked clips moves
  * the whole selection; a plain click on it (no drag) still selects it alone.
  */
-function useClipMove(editor: Editor, clip: Clip, kind: ClipKind, snapping: boolean) {
+function useClipMove(live: Live, clip: Clip, kind: ClipKind, snapping: boolean) {
   const startDrag = useDrag();
   const dragged = useRef(false);
   const onPointerDown = (e: PointerEvent<HTMLElement>) => {
+    const editor = live.current;
     dragged.current = false;
     if (e.button !== 0 || editor.ui.tool !== 'select' || additive(e)) return;
     const snapshot = editor.project;
@@ -626,37 +643,40 @@ function useClipMove(editor: Editor, clip: Clip, kind: ClipKind, snapping: boole
   };
   // The click that ends a drag keeps the selection as it is.
   const onClick = (e: MouseEvent) => {
-    if (!dragged.current) clickClip(editor, { kind, id: clip.id })(e);
+    if (!dragged.current) clickClip(live.current, { kind, id: clip.id })(e);
   };
   return { onPointerDown, onClick };
 }
 
+/**
+ * A clip view's props. The views are memoized: on a long timeline an edit, a selection or a
+ * playhead move re-renders only the clips it changes, so every prop keeps its identity until
+ * what it shows changes.
+ */
 interface ClipProps<C> {
-  editor: Editor;
+  live: Live;
   pps: number;
   snapping: boolean;
   clip: C;
+  selected: boolean;
+  onMenu: (kind: ClipKind, id: string, e: MouseEvent) => void;
+}
+
+interface MediaClipProps<C> extends ClipProps<C> {
+  media: Media;
+  /** Whether the selection is this clip's linked partner. */
+  partner: boolean;
   /** Seconds hidden under neighbouring clips at the head and tail. */
-  inset?: { head: number; tail: number };
-  onMenu: (e: MouseEvent) => void;
+  insetHead?: number;
+  insetTail?: number;
 }
 
-/** Whether the selection is a linked partner of `clip` (of the given selection kind). */
-function partnerSelected({ project, ui }: Editor, clip: MediaClip, kind: 'clip' | 'audio') {
-  const sel = ui.sel;
-  return !!sel && sel.kind === kind && clip.linked && clip.linkId !== null && findMediaClip(project, sel.id)?.clip.linkId === clip.linkId;
-}
-
-function VideoClipView({ editor, pps, snapping, clip: cs, inset, onMenu, showKeys }: ClipProps<VideoClip> & { showKeys: boolean }) {
+const VideoClipView = memo(function VideoClipView({ live, pps, snapping, clip: cs, media: src, selected, partner, insetHead, insetTail, onMenu, showKeys }: MediaClipProps<VideoClip> & { showKeys: boolean }) {
   useT();
-  const { project } = editor;
-  const move = useClipMove(editor, cs, 'clip', snapping);
+  const move = useClipMove(live, cs, 'clip', snapping);
   const id = cs.id;
-  const src = project.media[cs.mediaId] ?? MISSING_MEDIA;
   const width = clipDuration(cs) * pps - 3;
   const dur = clipDuration(cs);
-  const selected = isPicked(editor, id);
-  const partner = partnerSelected(editor, cs, 'audio');
   const visible = windowFrom(useContext(ViewWindowContext), cs.start * pps + 1);
 
   return (
@@ -666,10 +686,10 @@ function VideoClipView({ editor, pps, snapping, clip: cs, inset, onMenu, showKey
       aria-pressed={selected}
       onPointerDown={move.onPointerDown}
       onClick={move.onClick}
-      onDoubleClick={lockClip(editor, id)}
-      onContextMenu={onMenu}>
+      onDoubleClick={lockClip(live, id)}
+      onContextMenu={(e) => onMenu('clip', id, e)}>
       <PreviewStrip media={src} width={width} inS={cs.inS} outS={cs.outS} visible={visible} />
-      <span className="clip-label" style={inset && { paddingLeft: 12 + inset.head * pps, paddingRight: 12 + inset.tail * pps }}>
+      <span className="clip-label" style={insetHead === undefined || insetTail === undefined ? undefined : { paddingLeft: 12 + insetHead * pps, paddingRight: 12 + insetTail * pps }}>
         <span>
           {cs.linked && <Link size={11} stroke="#D8DED9" strokeWidth={2.4} style={{ flex: 'none' }} />}
           <span className="name">{src.name}</span>
@@ -683,7 +703,7 @@ function VideoClipView({ editor, pps, snapping, clip: cs, inset, onMenu, showKey
       {showKeys && <KeyframeMarkers clip={cs} pps={pps} width={width} />}
     </button>
   );
-}
+});
 
 /** The clip's speed, shown only when it isn't 1×. */
 function SpeedBadge({ clip }: { clip: MediaClip }) {
@@ -719,22 +739,22 @@ function KeyframeMarkers({ clip, pps, width }: { clip: VideoClip; pps: number; w
   );
 }
 
-function TextClipView({ editor, pps, snapping, clip: cs, onMenu }: ClipProps<TextClip>) {
+const TextClipView = memo(function TextClipView({ live, pps, snapping, clip: cs, selected, onMenu }: ClipProps<TextClip>) {
   useT();
-  const move = useClipMove(editor, cs, 'text', snapping);
+  const move = useClipMove(live, cs, 'text', snapping);
   return (
     <button className="text-clip" style={{ left: cs.start * pps + 1, width: cs.duration * pps - 3 }}
       aria-label={translate('textOverlaySeconds', { value1: cs.content, value2: formatNumber(cs.duration, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) })}
-      aria-pressed={isPicked(editor, cs.id)}
+      aria-pressed={selected}
       onPointerDown={move.onPointerDown}
       onClick={move.onClick}
-      onDoubleClick={lockClip(editor, cs.id)}
-      onContextMenu={onMenu}>
+      onDoubleClick={lockClip(live, cs.id)}
+      onContextMenu={(e) => onMenu('text', cs.id, e)}>
       <span className="text-clip-name"><TextT size={12} strokeWidth={2.2} /><span>{cs.content}</span></span>
       <span className="mono">{translate('s3', { value1: formatNumber(cs.duration, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) })}</span>
     </button>
   );
-}
+});
 
 interface TrimProps {
   editor: Editor;
@@ -836,17 +856,13 @@ function Transitions({ editor, clips, pps, dropTarget }: { editor: Editor; clips
 
 const f1 = (x: number) => x.toFixed(1);
 
-function AudioClipView({ editor, pps, snapping, clip: cs, inset, onMenu }: ClipProps<AudioClip>) {
+const AudioClipView = memo(function AudioClipView({ live, pps, snapping, clip: cs, media: src, selected: picked, partner, insetTail, onMenu }: MediaClipProps<AudioClip>) {
   useT();
-  const { project, select, togglePick, updateAudioClip: updateClip } = editor;
   const startDrag = useDrag();
-  const move = useClipMove(editor, cs, 'audio', snapping);
+  const move = useClipMove(live, cs, 'audio', snapping);
   const id = cs.id;
-  const src = project.media[cs.mediaId] ?? MISSING_MEDIA;
   const width = clipDuration(cs) * pps - 3;
   const H = AUDIO_CLIP_H;
-  const picked = isPicked(editor, id);
-  const partner = partnerSelected(editor, cs, 'clip');
 
   const preview = useMediaPreview(src);
   // Bars sit every 4px after 12px of padding. Only those near the viewport are drawn: zoomed in, a clip holds tens of thousands.
@@ -865,17 +881,18 @@ function AudioClipView({ editor, pps, snapping, clip: cs, inset, onMenu }: ClipP
   const level = translate('db2', { value1: fmtDb(cs.gainDb) });
   const volDown = (e: PointerEvent<HTMLButtonElement>) => {
     // The gain line spans the clip, so Ctrl-clicks on it pick the clip too.
+    const { togglePick, select, updateAudioClip } = live.current;
     if (additive(e)) { e.preventDefault(); togglePick({ kind: 'audio', id }); return; }
     select({ kind: 'audio', id });
     const pos0 = dbToFader(cs.gainDb);
-    startDrag(e, (_dx, dy) => updateClip(id, { gainDb: faderToDb(pos0 - dy / H) }));
+    startDrag(e, (_dx, dy) => updateAudioClip(id, { gainDb: faderToDb(pos0 - dy / H) }));
   };
   const volKey = (e: KeyboardEvent<HTMLButtonElement>) => {
     const step = e.shiftKey ? 6 : 1;
     const d = e.key === 'ArrowUp' ? step : e.key === 'ArrowDown' ? -step : 0;
     if (!d) return;
     e.preventDefault();
-    updateClip(id, { gainDb: Math.round(Math.max(GAIN_MIN_DB, Math.min(GAIN_MAX_DB, cs.gainDb + d)) * 10) / 10 });
+    live.current.updateAudioClip(id, { gainDb: Math.round(Math.max(GAIN_MIN_DB, Math.min(GAIN_MAX_DB, cs.gainDb + d)) * 10) / 10 });
   };
 
   return (
@@ -886,8 +903,8 @@ function AudioClipView({ editor, pps, snapping, clip: cs, inset, onMenu }: ClipP
         aria-pressed={picked}
         onPointerDown={move.onPointerDown}
         onClick={move.onClick}
-        onDoubleClick={lockClip(editor, id)}
-        onContextMenu={onMenu}>
+        onDoubleClick={lockClip(live, id)}
+        onContextMenu={(e) => onMenu('audio', id, e)}>
         {bars.map((h, i) => (
           <span key={i} style={{ height: h, background: cs.muted ? 'rgba(241,244,240,0.22)' : 'rgba(198,240,191,0.7)' }} />
         ))}
@@ -901,14 +918,14 @@ function AudioClipView({ editor, pps, snapping, clip: cs, inset, onMenu }: ClipP
         <FadeRamps clip={cs} width={width} height={H} />
         <span className="vol-mark" style={{ top: Math.max(0, Math.min(H - 2, volY - 1)) }} />
       </div>
-      <span className="audio-badge" style={inset && { right: 8 + inset.tail * pps }}>
+      <span className="audio-badge" style={insetTail === undefined ? undefined : { right: 8 + insetTail * pps }}>
         <SpeedBadge clip={cs} />
         {cs.muted && <Mute size={11} stroke='var(--warn)' strokeWidth={2.4} />}
         {level}
       </span>
     </div>
   );
-}
+});
 
 /**
  * Where a clip's fade ramps sit in a box the clip's size. Ramps are quadratic curves; the control point slides

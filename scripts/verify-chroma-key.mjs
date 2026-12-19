@@ -114,7 +114,8 @@ try {
   await stage.waitFor();
   // Select the keyed clip on V2.
   await page.locator('button.clip', { hasText: 'greenscreen' }).click();
-  await page.getByRole('button', { name: 'Pick' }).click();
+  await page.getByRole('tab', { name: 'Key', exact: true }).click();
+  await page.getByRole('button', { name: 'Pick', exact: true }).click();
   const box = await stage.boundingBox();
   const at = (fx, fy) => ({ x: box.x + box.width * fx, y: box.y + box.height * fy });
   await page.waitForTimeout(800);
