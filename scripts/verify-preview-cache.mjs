@@ -34,10 +34,15 @@ try {
     const update = (time, playing = false) => engine.update({ project, time, playing, volume: 0 });
     update(0);
     await wait(() => pixel()[0] > 240, 'first red frame');
-    // Check actual prepared frames: the cut must draw blue synchronously, with no async loading at the boundary.
-    await wait(() => engine.entries.get('blue')?.frames?.frame(1, false), 'next clip preroll');
+    // Blue continues red in the same file, so it opens no decoder of its own: playing up to the cut
+    // decodes across it, and blue takes that decoder over. The cut must draw blue synchronously.
+    const decoder = engine.entries.get('red').frames;
+    for (let i = 48; i < 60; i++) { update(i / 60, true); await new Promise((r) => setTimeout(r, 17)); }
+    await wait(() => decoder.ready(1), 'frames decoded across the cut');
+    const openBeforeCut = [...engine.entries.keys()];
     update(1);
     const cut = pixel();
+    const handedOver = engine.entries.get('blue')?.frames === decoder && !engine.entries.has('red');
     project.tracks[0].clips[0].transitionOut = { type: 'crossfade', duration: 0.5 };
     project.tracks[0].clips[1].start = 0.5;
     update(0.75);
@@ -98,9 +103,11 @@ try {
     }
     const frames = [...engine.entries.values()].flatMap((e) => e.frames?.frames ?? []).map((f) => f.canvas);
     engine.dispose();
-    return { cut, crossfade, seek, heldDuringSeek, misses, duringAudioLoad, audioWaited, audioReady, queued, queuedPaused, sharedSources, maxEntries, maxFrames, entriesAfterDispose: engine.entries.size, releasedCanvases: frames.every((c) => c.width === 0 && c.height === 0), statuses };
+    return { cut, openBeforeCut, handedOver, crossfade, seek, heldDuringSeek, misses, duringAudioLoad, audioWaited, audioReady, queued, queuedPaused, sharedSources, maxEntries, maxFrames, entriesAfterDispose: engine.entries.size, releasedCanvases: frames.every((c) => c.width === 0 && c.height === 0), statuses };
   }, [...readFileSync(file)]);
-  assert.ok(result.cut[2] > 240, 'preloaded cut draws synchronously');
+  assert.ok(result.cut[2] > 240, 'a cut within one file draws synchronously');
+  assert.deepEqual(result.openBeforeCut, ['red'], 'the next cut of the same file opens no decoder ahead of the playhead');
+  assert.equal(result.handedOver, true, 'the next cut takes over the decoder already at the cut');
   assert.ok(result.crossfade[0] > 110 && result.crossfade[2] > 110, 'decoded clips crossfade together');
   assert.ok(result.seek[2] > 240, 'latest seek wins');
   assert.equal(result.misses, 0, '60fps prefetch keeps current frames');
