@@ -163,7 +163,8 @@ export class Voice {
         let filling = true;
         while (live()) {
           if (this.decodedTo >= this.want) filling = false;
-          else if (this.decodedTo < this.want - PIECE * this.speed) filling = true;
+          // The clip's last stretch is shorter than a piece and still has to be decoded: playback waits for it.
+          else if (this.decodedTo < this.want - PIECE * this.speed || this.want >= this.until) filling = true;
           if (!filling) {
             await new Promise<void>((resolve) => { this.wake = resolve; });
             continue;
