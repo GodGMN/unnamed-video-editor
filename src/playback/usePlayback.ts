@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Editor, PlayRange } from '../editor/useProject';
 import { PlaybackEngine } from './engine';
 import { useSettings } from '../settings';
+import { PROXY_CHANGE } from '../media/proxy';
 
 /** `width`×`height` is the canvas size; decoders follow it. */
 export function usePlayback(editor: Editor, volume: number, transparent: boolean, { width, height }: { width: number; height: number }) {
@@ -10,7 +11,7 @@ export function usePlayback(editor: Editor, volume: number, transparent: boolean
   const engine = useRef<PlaybackEngine | null>(null);
   const [playing, setPlaying] = useState(false);
   const [status, setStatus] = useState('');
-  const { scrubAudio } = useSettings();
+  const { scrubAudio, proxies } = useSettings();
   const current = useRef({ editor, playing, volume, transparent, scrubAudio });
   current.current = { editor, playing, volume, transparent, scrubAudio };
 
@@ -18,6 +19,13 @@ export function usePlayback(editor: Editor, volume: number, transparent: boolean
     const instance = new PlaybackEngine(canvas.current!, setStatus);
     engine.current = instance;
     return () => { instance.dispose(); engine.current = null; };
+  }, []);
+
+  useEffect(() => { engine.current?.useProxies(proxies); }, [proxies]);
+  useEffect(() => {
+    const changed = (event: Event) => engine.current?.proxyChanged((event as CustomEvent<string>).detail);
+    window.addEventListener(PROXY_CHANGE, changed);
+    return () => window.removeEventListener(PROXY_CHANGE, changed);
   }, []);
 
   const sized = useRef(`${width}×${height}`);

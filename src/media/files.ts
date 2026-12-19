@@ -1,4 +1,5 @@
 import { linkedFile, forgetLink, mediaTransaction } from './links';
+import { removeProxy } from './proxy';
 /** Source bytes and generated previews are keyed by media id: in OPFS when the origin is secure, else IndexedDB. */
 interface Store {
   read(id: string, name: string): Promise<File | null>;
@@ -92,6 +93,7 @@ export async function clearPreviewCache(): Promise<void> {
 }
 export async function removeMediaFiles(id: string) {
   await forgetLink(id);
+  await removeProxy(id).catch(() => undefined);
   await mediaTransaction('previews', 'readwrite', s => s.delete(id));
   try { await store().remove(id); } catch (error) { if (!notFound(error)) throw error; }
 }

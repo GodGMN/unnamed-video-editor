@@ -1,8 +1,12 @@
 import { ALL_FORMATS, BlobSource, Input } from 'mediabunny';
 import { readMediaFile } from '../media/files';
+import { readProxy } from '../media/proxy';
 
 /** Sources nothing is using that stay open, so a clip that comes back finds its file already parsed. */
 const IDLE_LIMIT = 6;
+
+/** Prefix of the key a source's preview copy is opened under. */
+const PROXY = 'proxy:';
 
 interface Opened { input: Promise<Input | null>; users: number; used: number }
 
@@ -14,24 +18,28 @@ export class Sources {
   private opened = new Map<string, Opened>();
   private serial = 0;
 
-  /** The file's demuxer, or null when the file is gone. Every call needs a matching `release`. */
-  acquire(mediaId: string): Promise<Input | null> {
-    let entry = this.opened.get(mediaId);
+  /**
+   * The file's demuxer, or null when the file is gone. With `proxy`, the demuxer of its preview
+   * copy instead, or null when it has none. Every call needs a matching `release`.
+   */
+  acquire(mediaId: string, proxy = false): Promise<Input | null> {
+    const key = proxy ? PROXY + mediaId : mediaId;
+    let entry = this.opened.get(key);
     if (!entry) {
-      const input = readMediaFile(mediaId).then((file) => file && new Input({ source: new BlobSource(file), formats: ALL_FORMATS }));
+      const input = (proxy ? readProxy(mediaId) : readMediaFile(mediaId)).then((file) => file && new Input({ source: new BlobSource(file), formats: ALL_FORMATS }));
       entry = { input, users: 0, used: 0 };
-      this.opened.set(mediaId, entry);
+      this.opened.set(key, entry);
       // A missing or unreadable file is asked for again next time, in case it came back.
       const opened = entry;
-      input.then((value) => { if (!value) this.drop(mediaId, opened); }, () => this.drop(mediaId, opened));
+      input.then((value) => { if (!value) this.drop(key, opened); }, () => this.drop(key, opened));
     }
     entry.users++;
     entry.used = ++this.serial;
     return entry.input;
   }
 
-  release(mediaId: string) {
-    const entry = this.opened.get(mediaId);
+  release(mediaId: string, proxy = false) {
+    const entry = this.opened.get(proxy ? PROXY + mediaId : mediaId);
     if (!entry) return;
     entry.users--;
     const idle = [...this.opened].filter(([, e]) => e.users <= 0).sort(([, a], [, b]) => b.used - a.used);
@@ -40,8 +48,16 @@ export class Sources {
 
   /** Closes a source whether or not clips still hold it: its media left the project or failed. */
   forget(mediaId: string) {
-    const entry = this.opened.get(mediaId);
-    if (entry) this.drop(mediaId, entry);
+    for (const key of [mediaId, PROXY + mediaId]) {
+      const entry = this.opened.get(key);
+      if (entry) this.drop(key, entry);
+    }
+  }
+
+  /** Closes a source's preview copy: it was made, replaced or removed. */
+  forgetProxy(mediaId: string) {
+    const entry = this.opened.get(PROXY + mediaId);
+    if (entry) this.drop(PROXY + mediaId, entry);
   }
 
   private drop(mediaId: string, entry: Opened) {

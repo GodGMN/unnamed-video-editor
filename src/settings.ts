@@ -7,10 +7,12 @@ export interface Settings {
   previewResolution: PreviewResolution;
   /** Whether dragging the playhead plays the sound under it. */
   scrubAudio: boolean;
+  /** Whether sources above 1080p get a smaller copy for the preview. */
+  proxies: boolean;
 }
 
 const KEY = 'settings';
-const DEFAULTS: Settings = { previewResolution: 540, scrubAudio: true };
+const DEFAULTS: Settings = { previewResolution: 540, scrubAudio: true, proxies: true };
 const RESOLUTIONS: PreviewResolution[] = [360, 540, 720, 'full'];
 
 function read(): Settings {
@@ -19,6 +21,7 @@ function read(): Settings {
     return {
       previewResolution: RESOLUTIONS.includes(saved.previewResolution!) ? saved.previewResolution! : DEFAULTS.previewResolution,
       scrubAudio: typeof saved.scrubAudio === 'boolean' ? saved.scrubAudio : DEFAULTS.scrubAudio,
+      proxies: typeof saved.proxies === 'boolean' ? saved.proxies : DEFAULTS.proxies,
     };
   } catch { return DEFAULTS; }
 }

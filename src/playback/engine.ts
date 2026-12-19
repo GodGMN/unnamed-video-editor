@@ -6,6 +6,7 @@ import { imageSize, sampleColor } from './chromaKey';
 import { audioGain, renderFrame, sourcePoint } from './compositor';
 import { imageType } from '../media/animation';
 import { Sources } from './sources';
+import { PROXY_SHORT_SIDE, wantsProxy } from '../media/proxySpec';
 import { Voice } from './voice';
 import { AnimatedFrame, FrameCache, StillFrame } from './frameCache';
 import type { Frames } from './frameCache';
@@ -14,6 +15,8 @@ interface Entry {
   mediaId: string; audio: boolean; used: number; frames: Frames | null; voice: Voice | null; disposed: boolean;
   /** Whether it holds its file's shared demuxer. */
   shared: boolean;
+  /** Whether that demuxer is the source's preview copy rather than the source. */
+  proxy: boolean;
 }
 /** `transparent` leaves uncovered and keyed-out pixels clear, so the stage's transparency grid shows through. */
 interface Request {
@@ -68,6 +71,7 @@ export class PlaybackEngine {
   /** When the paused preview began keeping its picture for a clip still loading, or 0. */
   private holding = 0;
   private holdTimer = 0;
+  private proxies = true;
   constructor(private canvas: HTMLCanvasElement, private status: (message: string) => void) {}
 
   async resumeAudio() {
@@ -143,7 +147,7 @@ export class PlaybackEngine {
     let entry = this.entries.get(clip.id);
     if (entry && entry.mediaId !== clip.mediaId) { this.release(clip.id); entry = undefined; }
     if (!entry) {
-      entry = { mediaId: clip.mediaId, audio, used: ++this.serial, frames: null, voice: null, disposed: false, shared: false };
+      entry = { mediaId: clip.mediaId, audio, used: ++this.serial, frames: null, voice: null, disposed: false, shared: false, proxy: false };
       this.entries.set(clip.id, entry);
       const created = entry;
       void this.load(created).then(() => {
@@ -173,8 +177,13 @@ export class PlaybackEngine {
         entry.frames = media.animation ? new AnimatedFrame(file, imageType(media.container), size, changed, failed) : new StillFrame(file, size, changed, failed);
         return;
       }
+      // A proxy is 720p: a larger preview decodes the source, or it would show less than it asks for.
+      const proxied = !entry.audio && this.proxies && !!media && wantsProxy(media) && Math.min(size.width, size.height) <= PROXY_SHORT_SIDE;
+      let input = proxied ? await this.sources.acquire(entry.mediaId, true) : null;
+      if (entry.disposed) { if (proxied) this.sources.release(entry.mediaId, true); return; }
+      entry.proxy = !!input;
       entry.shared = true;
-      const input = await this.sources.acquire(entry.mediaId);
+      input ??= await this.sources.acquire(entry.mediaId);
       if (entry.disposed) return;
       if (!input) { this.unavailable.set(entry.mediaId, { missing: true }); return; }
       if (entry.audio) entry.voice = new Voice(input, () => { if (this.latest) this.update(this.latest); }, failed);
@@ -221,6 +230,20 @@ export class PlaybackEngine {
       }
     }
     return false;
+  }
+
+  /** Turns preview copies of large sources on or off. Decoders reopen on the other file. */
+  useProxies(on: boolean) {
+    if (on === this.proxies) return;
+    this.proxies = on;
+    this.resize();
+  }
+
+  /** `mediaId`'s preview copy was made or removed: its clips reopen on whichever file there is now. */
+  proxyChanged(mediaId: string) {
+    for (const [id, entry] of this.entries) if (entry.mediaId === mediaId && entry.frames) this.release(id);
+    this.sources.forgetProxy(mediaId);
+    if (this.latest) this.update(this.latest);
   }
 
   /** The canvas changed size: decoders reopen at the new resolution. */
@@ -280,7 +303,7 @@ export class PlaybackEngine {
     entry.disposed = true;
     entry.frames?.dispose();
     entry.voice?.dispose();
-    if (entry.shared) this.sources.release(entry.mediaId);
+    if (entry.shared) this.sources.release(entry.mediaId, entry.proxy);
     this.entries.delete(id);
   }
   dispose() {

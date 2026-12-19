@@ -9,6 +9,8 @@ import type { Editor } from './editor/useProject';
 import { useConversionJob } from './convert/job';
 import { importMedia } from './media/import';
 import { useImports } from './media/useImports';
+import { syncProxies } from './media/proxy';
+import { useSettings } from './settings';
 import type { PickedFile } from './media/links';
 import { ConvertDialog } from './components/ConvertDialog';
 import { ExportDialog } from './components/ExportDialog';
@@ -86,6 +88,11 @@ function EditorApp({ id, initial, draft, files, onHome }: { id: string; initial:
   // Tablets keep the media library in a drawer over the preview, opened from a rail.
   const [library, setLibrary] = useState(false);
   const ready = !!editor;
+  // Large sources get a preview copy in the background: new imports, and those of a project made before proxies.
+  const { proxies } = useSettings();
+  const sources = editor ? Object.values(editor.project.media) : [];
+  const sourceKey = sources.map((m) => `${m.id}:${m.fingerprint}:${!!m.importing}`).join(',');
+  useEffect(() => { void syncProxies(sources, proxies).catch((error) => console.warn('Could not check preview proxies', error)); }, [sourceKey, proxies]);
   const dropped = useRef(files);
   useEffect(() => {
     const batch = dropped.current, main = editor?.project.tracks.find((t) => t.kind === 'video' && t.magnetic)?.id;

@@ -3,6 +3,7 @@ import { formatNumber } from '../i18n/core';
 import type { TranslationKey } from '../i18n/core';
 import { secondsLeft, useImportProgress } from './importProgress';
 import type { ImportProgress, ImportStep } from './importProgress';
+import { useProxyProgress } from './proxy';
 
 const STEP_LABELS: Record<ImportStep, TranslationKey> = { store: 'importStepStore', thumbnails: 'importStepThumbnails', waveform: 'importStepWaveform' };
 const percent = (p: ImportProgress) => formatNumber(p.fraction, { style: 'percent', maximumFractionDigits: 0 });
@@ -18,6 +19,14 @@ export function ImportBadge({ id }: { id: string }) {
       <span style={{ width: `${p.fraction * 100}%` }} />
     </span>}
   </>;
+}
+
+/** A source whose preview copy is being made: how far it is. Nothing otherwise. */
+export function ProxyDetail({ id }: { id: string }) {
+  const t = useT();
+  const fraction = useProxyProgress(id);
+  if (fraction === null) return null;
+  return <span className="media-meta import-detail">{t('makingProxy', { value1: formatNumber(fraction, { style: 'percent', maximumFractionDigits: 0 }) })}</span>;
 }
 
 /** An importing source's step, percentage and time left, as one line of text. */
