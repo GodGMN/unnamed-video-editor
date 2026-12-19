@@ -31,9 +31,10 @@ try {
    const { loadProject, saveProject } = await import('/src/editor/storage.ts');
    const { placeMedia } = await import('/src/editor/model.ts');
    let p;
-   for (let i = 0; i < 50; i++) {
+   // Saving while the import is still running would persist the media unfinished.
+   for (let i = 0; i < 300; i++) {
      p = await loadProject();
-     if (p && Object.values(p.media).some((m) => m.name === 'playback.mp4')) break;
+     if (p && Object.values(p.media).some((m) => m.name === 'playback.mp4' && !m.importing)) break;
      await new Promise((r) => setTimeout(r, 100));
    }
    if (!p) throw new Error('Project did not persist');
