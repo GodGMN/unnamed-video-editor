@@ -1,3 +1,5 @@
+import { usePlayheadTime } from '../editor/playhead';
+import type { Playhead } from '../editor/playhead';
 import { useT } from '../i18n';
 import { t as translate, formatNumber } from '../i18n/core';
 import { PreviewStrip, useMediaPreview } from '../media/PreviewStrip';
@@ -96,6 +98,11 @@ function transitionTargetAt(project: Project, track: Track, time: number, slop: 
   if (track.kind === 'video') return hit.from.id;
   const video = partnersOf(project, hit.from).map((c) => findMediaClip(project, c.id)!).find((f) => f.track.kind === 'video');
   return video && overlapsOf<MediaClip>(video.track.clips).some((o) => o.from.id === video.clip.id) ? video.clip.id : null;
+}
+
+/** The playhead line. It follows the playhead itself, so it moves smoothly without re-rendering the timeline. */
+function PlayheadLine({ playhead, pps }: { playhead: Playhead; pps: number }) {
+  return <div className="playhead" style={{ left: usePlayheadTime(playhead) * pps }} />;
 }
 
 /** `onDropFiles` imports files dropped on a track and places them there. */
@@ -308,10 +315,9 @@ export function Timeline({ editor, onDropFiles }: { editor: Editor; onDropFiles:
     if (e.button !== 0) return;
     editor.closeSource();
     const left = e.currentTarget.getBoundingClientRect().left;
-    const seek = (clientX: number) => setPlayhead((clientX - left) / pps);
     const x0 = e.clientX;
-    seek(x0);
-    startDrag(e, (dx) => seek(x0 + dx));
+    setPlayhead((x0 - left) / pps);
+    startDrag(e, (dx) => setPlayhead((x0 + dx - left) / pps, true), () => setPlayhead(editor.playhead.get()));
   };
 
   // Drag on empty timeline space to draw a box; every clip it touches is picked.
@@ -549,7 +555,7 @@ export function Timeline({ editor, onDropFiles }: { editor: Editor; onDropFiles:
                 <div className="focus-dim" style={{ left: focus.end * pps, right: 0 }} aria-hidden="true" />
               </>
             )}
-            <div className="playhead" style={{ left: ui.playhead * pps }} />
+            <PlayheadLine playhead={editor.playhead} pps={pps} />
             {snapGuide !== null && <div className="snap-guide" style={{ left: snapGuide * pps }} aria-hidden="true" />}
             {marquee && <div className="marquee" style={marquee} aria-hidden="true" />}
           </div>

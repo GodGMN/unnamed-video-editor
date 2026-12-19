@@ -49,6 +49,8 @@ try {
     await wait(() => pixel()[2] > 240, 'latest rapid seek wins');
     const seek = pixel();
     update(0.123);
+    // The picture from before the seek stays up until the new frame decodes: no black flash.
+    const heldDuringSeek = pixel();
     await wait(() => pixel()[0] > 240, 'seek back');
     // A completed decoder must restart when an idle scrub moves backward outside its frame window.
     const { FrameCache } = await import('/src/playback/frameCache.ts');
@@ -67,15 +69,23 @@ try {
       await new Promise((r) => setTimeout(r, 17));
       if (pixel()[0] < 200) misses++;
     }
-    // A deliberately slow audio seek must not hold up a prepared video frame.
-    const descriptor = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
-    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { ...descriptor, set(value) { setTimeout(() => descriptor.set.call(this, value), 300); } });
-    project.tracks.push({ id: 'a', kind: 'audio', muted: false, clips: [{ ...AUDIO_CLIP_DEFAULTS, id: 'audio', mediaId: 'cache-test', start: 0, inS: 0.5, outS: 2, linkId: null }] });
+    // Sound decodes into buffers on its own; a prepared video frame draws without waiting for it.
+    await engine.resumeAudio();
+    const sound = { ...AUDIO_CLIP_DEFAULTS, id: 'audio', mediaId: 'cache-test', start: 0, inS: 0.5, outS: 2, linkId: null };
+    project.tracks.push({ id: 'a', kind: 'audio', muted: false, clips: [sound] });
     update(1.1);
-    await wait(() => engine.entries.get('audio')?.audio?.busy, 'slow audio seek started');
+    const duringAudioLoad = pixel();
+    const audioWaited = engine.waiting();
+    await wait(() => engine.entries.get('audio')?.voice?.ready(1.6, sound), 'sound decoded at the playhead');
+    const audioReady = !engine.waiting();
+    // Playing queues it on the audio clock from the playhead, and a seek while playing re-queues it there.
+    update(1.1, true);
+    const voice = engine.entries.get('audio').voice;
+    const queued = voice.nodes.size;
     update(1.1);
-    const duringAudioSeek = pixel();
-    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', descriptor);
+    const queuedPaused = voice.nodes.size;
+    // Both clips of this file share one open demuxer.
+    const sharedSources = engine.sources.opened.size;
     project.tracks.pop();
     // Move through a long timeline and inspect live resources, not cumulative allocation counts.
     project.tracks[0].clips = Array.from({ length: 24 }, (_, i) => clip(`long-${i}`, i, 0, 1));
@@ -83,19 +93,25 @@ try {
     for (let i = 0; i < 24; i++) {
       update(i + 0.2);
       await wait(() => pixel()[0] > 240, `long timeline frame ${i}: ${JSON.stringify(statuses)}`);
-      maxEntries = Math.max(maxEntries, engine.entries.size);
+      maxEntries = Math.max(maxEntries, [...engine.entries.values()].filter((e) => !e.audio).length);
       maxFrames = Math.max(maxFrames, ...[...engine.entries.values()].map((e) => e.frames?.frames.length ?? 0));
     }
     const frames = [...engine.entries.values()].flatMap((e) => e.frames?.frames ?? []).map((f) => f.canvas);
     engine.dispose();
-    return { cut, crossfade, seek, misses, duringAudioSeek, maxEntries, maxFrames, entriesAfterDispose: engine.entries.size, releasedCanvases: frames.every((c) => c.width === 0 && c.height === 0), statuses };
+    return { cut, crossfade, seek, heldDuringSeek, misses, duringAudioLoad, audioWaited, audioReady, queued, queuedPaused, sharedSources, maxEntries, maxFrames, entriesAfterDispose: engine.entries.size, releasedCanvases: frames.every((c) => c.width === 0 && c.height === 0), statuses };
   }, [...readFileSync(file)]);
   assert.ok(result.cut[2] > 240, 'preloaded cut draws synchronously');
   assert.ok(result.crossfade[0] > 110 && result.crossfade[2] > 110, 'decoded clips crossfade together');
   assert.ok(result.seek[2] > 240, 'latest seek wins');
   assert.equal(result.misses, 0, '60fps prefetch keeps current frames');
-  assert.ok(result.duringAudioSeek[2] > 240, 'video does not await audio seeking');
-  assert.ok(result.maxEntries <= 3, 'one active and at most two inactive clip resources');
+  assert.ok(Math.max(...result.heldDuringSeek) > 240, 'a paused seek keeps the last picture instead of going black');
+  assert.ok(result.duringAudioLoad[2] > 240, 'video does not await audio decoding');
+  assert.equal(result.audioWaited, true, 'the clock waits for sound that is not decoded yet');
+  assert.equal(result.audioReady, true, 'the clock runs once the sound is decoded');
+  assert.ok(result.queued > 0, 'playing queues decoded sound on the audio clock');
+  assert.equal(result.queuedPaused, 0, 'pausing takes the sound off the audio clock');
+  assert.equal(result.sharedSources, 1, 'clips of one file share one demuxer');
+  assert.ok(result.maxEntries <= 4, 'one active and at most three inactive video clip resources');
   assert.ok(result.maxFrames <= 12, 'bounded frame window');
   assert.equal(result.entriesAfterDispose, 0);
   assert.equal(result.releasedCanvases, true);

@@ -17,7 +17,7 @@ export interface Frames {
   /** `rate` is source seconds per second of playback: the clip's speed. */
   request(time: number, playing: boolean, rate?: number): void;
   frame(time: number, playing: boolean): CanvasImageSource | null;
-  /** Whether playback can show `time` now, or will never get a frame for it. */
+  /** Whether `time` has its own frame to show now, or will never get one. A frame held over from a seek doesn't count. */
   ready(time: number): boolean;
   dispose(): void;
 }
@@ -90,17 +90,23 @@ export class AnimatedFrame implements Frames {
   }
 }
 
-/** A sequential decoder with a small preview-sized frame window. CanvasSink closes its VideoSamples. */
+/**
+ * A sequential decoder with a small preview-sized frame window. CanvasSink closes its VideoSamples.
+ * Given a file it opens its own demuxer; given an open one, the caller keeps and closes it.
+ */
 export class FrameCache implements Frames {
   private input: Input;
+  private owned: boolean;
   private sink: Promise<CanvasSink>;
   private frames: WrappedCanvas[] = [];
   private iterator: AsyncGenerator<WrappedCanvas | null, void, unknown> | null = null;
   private packets: Promise<EncodedPacketSink>;
   /** While playing faster than `SKIM_ABOVE`, the rate it plays at; otherwise 0 and every frame decodes. */
   private skim = 0;
-  /** The key frame showing when skimming stopped, kept on screen until the exact frame decodes. */
+  /** The picture on screen before a seek, or the newest one decoded during it, shown until the exact frame decodes. */
   private held: WrappedCanvas | null = null;
+  /** The frame last handed out for drawing. */
+  private shown: WrappedCanvas | null = null;
   private wanted = 0;
   private through = 0;
   private generation = 0;
@@ -110,8 +116,9 @@ export class FrameCache implements Frames {
   private ended = false;
   private lastTarget = -Infinity;
 
-  constructor(file: File, size: Size, private changed: () => void, private failed: (error: unknown) => void) {
-    this.input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
+  constructor(source: File | Input, size: Size, private changed: () => void, private failed: (error: unknown) => void) {
+    this.owned = source instanceof File;
+    this.input = source instanceof File ? new Input({ source: new BlobSource(source), formats: ALL_FORMATS }) : source;
     const track = this.input.getPrimaryVideoTrack().then(async (track) => {
       if (!track || !await track.canDecode()) throw new Error(translate('thisVideoCouldNotBeDecoded'));
       return track;
@@ -131,9 +138,9 @@ export class FrameCache implements Frames {
     this.wanted = time;
     this.through = time + (playing ? LOOKAHEAD * Math.max(1, skim) : 0);
     if (skim !== this.skim || ((backwards || jump) && !(skim ? this.skimmed(time) : this.exact(time)))) {
-      this.release();
-      const shown = this.skim && !skim ? this.skimmed(time) : undefined;
-      if (shown) { this.frames.splice(this.frames.indexOf(shown), 1); this.held = shown; }
+      // Scrubbing keeps the last picture up instead of going blank while the new position decodes.
+      const shown = this.skim && !skim ? this.skimmed(time) : this.shown;
+      if (shown && this.frames.includes(shown)) { this.frames.splice(this.frames.indexOf(shown), 1); this.hold(shown); }
       this.skim = skim;
       this.generation++;
       this.ended = false;
@@ -146,13 +153,21 @@ export class FrameCache implements Frames {
   }
 
   frame(time: number, playing: boolean): CanvasImageSource | null {
-    if (this.skim) return this.skimmed(time)?.canvas ?? null;
+    const own = this.own(time, playing);
+    // Its own frame replaces whatever was held over for it.
+    if (own) { this.shown = own; this.release(); }
+    if (own || playing || this.ended) return (own ?? this.held)?.canvas ?? null;
+    // Paused and still decoding: the newest frame decoded on the way there, or else the last picture shown.
+    return (this.frames.at(-1) ?? this.held ?? this.shown)?.canvas ?? null;
+  }
+
+  /** The frame that belongs at `time`: its own, or while playing a preceding one close enough to pass for it. */
+  private own(time: number, playing: boolean) {
+    if (this.skim) return this.skimmed(time);
     const exact = this.exact(time);
-    if (exact) return exact.canvas;
-    if (this.held) return this.held.canvas;
-    // During playback retain only a nearby preceding frame. Paused seeks never show the wrong frame.
+    if (exact || !playing) return exact;
     const previous = [...this.frames].reverse().find((f) => f.timestamp <= time);
-    return playing && previous && time - previous.timestamp < 0.25 ? previous.canvas : null;
+    return previous && time - previous.timestamp < 0.25 ? previous : undefined;
   }
 
   /** A key frame shows until the next one. Past the newest decoded one, only briefly: decoding may be behind. */
@@ -163,7 +178,7 @@ export class FrameCache implements Frames {
     if (shown && (index < this.frames.length - 1 || this.ended || time - shown.timestamp < this.skim * LOOKAHEAD)) return shown;
   }
 
-  ready(time: number) { return this.ended || this.frame(time, true) !== null; }
+  ready(time: number) { return this.ended || !!this.own(time, true); }
 
   private async fill() {
     this.busy = true;
@@ -183,7 +198,9 @@ export class FrameCache implements Frames {
           }
           // getCanvas returns the frame containing a timestamp, including a seek between frame boundaries.
           const first = await sink.getCanvas(this.wanted);
-          if (this.disposed || generation !== this.generation) { if (first) this.drop(first); continue; }
+          if (this.disposed) { if (first) this.drop(first); continue; }
+          // The playhead moved on while this decoded. It still shows, so a long scrub keeps updating.
+          if (generation !== this.generation) { if (first) { this.hold(first); this.changed(); } continue; }
           if (first) this.add(first);
           this.iterator = sink.canvases(first ? first.timestamp + Math.max(first.duration, 1e-6) : this.wanted);
         }
@@ -193,11 +210,11 @@ export class FrameCache implements Frames {
         if (this.frames.length >= FRAME_LIMIT) {
           const shownUntil = this.skim ? this.frames[1].timestamp : this.frames[0].timestamp + this.frames[0].duration;
           if (shownUntil > this.wanted + 1e-6) break;
-          this.drop(this.frames.shift()!);
+          this.evict(this.frames.shift()!);
         }
         const result = await this.iterator.next();
         if (this.disposed || generation !== this.generation) { if (!result.done && result.value) this.drop(result.value); continue; }
-        if (result.done) { this.ended = true; break; }
+        if (result.done) { this.ended = true; if (this.held) { this.release(); this.changed(); } break; }
         if (result.value) this.add(result.value);
       }
     } catch (error) {
@@ -219,19 +236,24 @@ export class FrameCache implements Frames {
   }
 
   private add(frame: WrappedCanvas) {
-    this.release();
     this.frames.push(frame);
-    while (this.frames.length > FRAME_LIMIT) this.drop(this.frames.shift()!);
+    while (this.frames.length > FRAME_LIMIT) this.evict(this.frames.shift()!);
     this.changed();
   }
+  /** Drops a frame leaving the window, unless it is the one on screen: that one stays until its successor draws. */
+  private evict(frame: WrappedCanvas) { if (frame === this.shown) this.hold(frame); else this.drop(frame); }
+  private hold(frame: WrappedCanvas) { this.release(); this.held = frame; }
   private release() { if (this.held) { this.drop(this.held); this.held = null; } }
-  private drop(frame: WrappedCanvas) { frame.canvas.width = 0; frame.canvas.height = 0; }
+  private drop(frame: WrappedCanvas) {
+    if (this.shown === frame) this.shown = null;
+    frame.canvas.width = 0; frame.canvas.height = 0;
+  }
   private clear() { this.frames.forEach((f) => this.drop(f)); this.frames = []; }
   dispose() {
     this.disposed = true;
     this.clear();
     this.release();
-    this.input.dispose();
+    if (this.owned) this.input.dispose();
     void this.iterator?.return().catch(() => undefined);
   }
 }
