@@ -13,7 +13,7 @@ import { pickFiles, requestSourcePermission, sourceKind } from '../media/links';
 import type { PickedFile } from '../media/links';
 import { reconnectMedia } from '../projects/portable';
 import { PreviewStrip } from '../media/PreviewStrip';
-import { ImportBadge, ImportDetail } from '../media/ImportBadge';
+import { ImportBadge, ImportDetail, ProxyDetail } from '../media/ImportBadge';
 import { MEDIA_MIME, mediaDrag } from '../media/drag';
 import { Tabs } from './Tabs';
 
@@ -191,6 +191,7 @@ export function MediaPanel({ onBusy, onReconnect, project, onConvert, onImport, 
               <span className="media-name">{m.name}</span>
               <span className={'media-meta' + (m.decodable ? '' : ' error')}>{mediaMeta(project, m)}</span>
               {m.importing && <ImportDetail id={m.id} />}
+              {!m.importing && <ProxyDetail id={m.id} />}
               {!m.importing && <>
               {available[m.id] === false && <>
                 <span className="media-meta error">{translate('mediaReconnectNeeded')}</span>

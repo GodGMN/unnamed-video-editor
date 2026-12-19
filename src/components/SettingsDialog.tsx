@@ -16,7 +16,7 @@ type Key = `${PreviewResolution}`;
 export function SettingsDialog({ output, onClose }: { output: { width: number; height: number }; onClose: () => void }) {
   const [tab, setTab] = useState<'playback' | 'storage'>('playback');
   useT();
-  const { previewResolution, scrubAudio } = useSettings();
+  const { previewResolution, scrubAudio, proxies } = useSettings();
   const { width, height } = previewSize(output, 'full');
   const full = Math.min(width, height);
   const options: { key: Key; label: string; sub: string }[] = [
@@ -57,6 +57,14 @@ export function SettingsDialog({ output, onClose }: { output: { width: number; h
             <button aria-pressed={!scrubAudio} onClick={() => updateSettings({ scrubAudio: false })}>{translate('off')}</button>
           </div>
         </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <span style={{ fontSize: 12, color: 'var(--text-dim)' }}>{translate('proxiesForLargeSources')}</span>
+          <div className="seg" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }} role="group" aria-label={translate('proxiesForLargeSources')}>
+            <button aria-pressed={proxies} onClick={() => updateSettings({ proxies: true })}>{translate('on2')}</button>
+            <button aria-pressed={!proxies} onClick={() => updateSettings({ proxies: false })}>{translate('off')}</button>
+          </div>
+        </div>
+        <Note>{translate('proxiesNote')}</Note>
         </div>
         <div className="settings-panel" inert={tab !== 'storage'} aria-hidden={tab !== 'storage'} role="tabpanel" id="storage-settings" aria-labelledby="storage-tab"><StorageSettings /></div>
         </div>
