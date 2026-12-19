@@ -268,6 +268,7 @@ export const en = {
   "settings": "Settings",
   "savedInThisBrowserForEveryProject": "Saved in this browser for every project.",
   "previewResolution": "Preview resolution",
+  "soundWhileScrubbing": "Sound while dragging the playhead",
   "lowerResolutionsKeepPlaybackSmoothOnSlowerMachinesExport": "Lower resolutions keep playback smooth on slower machines. Export always renders at the full output size.",
   "madeBy": "Made by",
   "sourceCodeOnGitHub": "Source code on GitHub",

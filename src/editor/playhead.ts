@@ -7,7 +7,7 @@ import { useSyncExternalStore } from 'react';
  */
 export class Playhead {
   private listeners = new Set<() => void>();
-  private seekers = new Set<(time: number) => void>();
+  private seekers = new Set<(time: number, live: boolean) => void>();
   constructor(private time: number) {}
 
   get = () => this.time;
@@ -17,14 +17,14 @@ export class Playhead {
     return () => { this.listeners.delete(listener); };
   };
   /** Runs `listener` when something other than playback moves the playhead. */
-  onSeek(listener: (time: number) => void) {
+  onSeek(listener: (time: number, live: boolean) => void) {
     this.seekers.add(listener);
     return () => { this.seekers.delete(listener); };
   }
-  /** The user or an edit moved the playhead. */
-  seek(time: number) {
+  /** The user or an edit moved the playhead. `live` is one move of a drag still in progress. */
+  seek(time: number, live = false) {
     this.time = time;
-    for (const listener of [...this.seekers]) listener(time);
+    for (const listener of [...this.seekers]) listener(time, live);
     for (const listener of [...this.listeners]) listener();
   }
   /** Playback carried the playhead forward. */
