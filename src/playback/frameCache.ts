@@ -11,6 +11,8 @@ const SKIM_ABOVE = 4;
 /** Most pictures a second a skimming clip shows; all-intra footage would otherwise decode every frame. */
 const SKIM_FPS = 30;
 const METADATA = { metadataOnly: true };
+/** Seconds a paused picture may trail the playhead before decoding skips ahead to a later key frame. */
+const CATCH_UP = 0.5;
 
 /** Preview-sized frames of one clip's source, decoded ahead of the playhead. */
 export interface Frames {
@@ -115,6 +117,7 @@ export class FrameCache implements Frames {
   private disposed = false;
   private ended = false;
   private lastTarget = -Infinity;
+  private playing = false;
 
   constructor(source: File | Input, size: Size, private changed: () => void, private failed: (error: unknown) => void) {
     this.owned = source instanceof File;
@@ -135,6 +138,7 @@ export class FrameCache implements Frames {
     const backwards = time < this.lastTarget - 1e-5;
     const jump = Math.abs(time - this.lastTarget) > 0.5 * Math.max(1, skim);
     this.lastTarget = time;
+    this.playing = playing;
     this.wanted = time;
     this.through = time + (playing ? LOOKAHEAD * Math.max(1, skim) : 0);
     if (skim !== this.skim || ((backwards || jump) && !(skim ? this.skimmed(time) : this.exact(time)))) {
@@ -204,6 +208,7 @@ export class FrameCache implements Frames {
           if (first) this.add(first);
           this.iterator = sink.canvases(first ? first.timestamp + Math.max(first.duration, 1e-6) : this.wanted);
         }
+        if (await this.skipAhead(sink)) continue;
         const last = this.frames.at(-1);
         if (last && (this.skim ? last.timestamp : last.timestamp + last.duration) > this.through + 1e-6) break;
         // Never evict the displayed frame just to decode farther ahead on high-frame-rate footage.
@@ -223,6 +228,29 @@ export class FrameCache implements Frames {
       this.busy = false;
       if (!this.disposed && !this.ended && generation !== this.generation) void this.fill();
     }
+  }
+
+  /**
+   * A fast drag forward moves in steps too small to count as a seek, and can outrun the decoder.
+   * Once the picture trails by more than `CATCH_UP`, decoding restarts at the last key frame before
+   * the playhead if that is ahead of where it has got to: fewer frames than decoding on to it.
+   * Returns whether the decoder or the request changed meanwhile.
+   */
+  private async skipAhead(sink: CanvasSink) {
+    const newest = this.frames.at(-1);
+    if (this.skim || this.playing || !newest || this.wanted - newest.timestamp - newest.duration <= CATCH_UP) return false;
+    const generation = this.generation;
+    const key = await (await this.packets).getKeyPacket(this.wanted, METADATA);
+    if (this.disposed || generation !== this.generation) return true;
+    if (!key || key.timestamp <= newest.timestamp + 1e-6) return false;
+    await this.iterator?.return();
+    if (this.disposed || generation !== this.generation) return true;
+    // The newest picture stays up until the key frame decodes.
+    this.frames.pop();
+    this.hold(newest);
+    this.clear();
+    this.iterator = sink.canvases(key.timestamp);
+    return true;
   }
 
   /** Key frame times from the one showing at `from` on, at least `gap` seconds apart. */
