@@ -128,7 +128,22 @@ try {
   // From 9.5 s the tone is silent until the beep at 10 s: the sound must come in there, not earlier or later.
   const beep = await startDelay(9.5);
 
-  const report = { scrub, start, far, beep };
+  // Play across the cut at 5 s: the clock must not stop for the end of the first clip's sound.
+  await page.locator('.ruler').click({ position: { x: 4.4 * pps, y: 8 } });
+  await page.evaluate(() => { window.engineUpdates.length = 0; });
+  await page.getByRole('button', { name: 'Play (Space)', exact: true }).click();
+  const crossed = await page.waitForFunction(() => window.engineUpdates.at(-1)?.time > 5.6, null, { timeout: 5000 }).then(() => true, () => false);
+  await page.getByRole('button', { name: 'Pause (Space)', exact: true }).click();
+  const cut = await page.evaluate(() => {
+    const moving = window.engineUpdates.filter((u) => u.playing);
+    // The longest the clock stood still once it was running, and where.
+    let stall = { ms: 0, at: 0 };
+    for (let i = 1; i < moving.length; i++) if (moving[i].wall - moving[i - 1].wall > stall.ms) stall = { ms: Math.round(moving[i].wall - moving[i - 1].wall), at: moving[i - 1].time };
+    return { reached: window.engineUpdates.at(-1)?.time, stall };
+  });
+  cut.crossed = crossed;
+
+  const report = { scrub, start, far, beep, cut };
   console.log(JSON.stringify(report, null, 2));
   if (!process.env.REPORT_ONLY) {
     assert.equal(scrub.darkSamples, 0, 'the preview never goes blank while scrubbing');
@@ -138,6 +153,7 @@ try {
     assert.ok(start.soundAfterClockMs < 150, 'sound starts with the picture');
     assert.ok(far.soundAfterClockMs < 150, 'sound starts with the picture in a clip that was not prepared');
     assert.ok(beep.heardAt > 9.95 && beep.heardAt < 10.15, `sound is in sync with the timeline (beep heard at ${beep.heardAt})`);
+    assert.ok(cut.crossed, `playback runs through a cut (stopped at ${cut.reached})`);
     assert.deepEqual(errors, []);
     console.log('PASS');
   }
