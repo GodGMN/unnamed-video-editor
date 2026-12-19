@@ -103,12 +103,14 @@ try {
  assert.match(await page.locator('.transport-bar').innerText(), /^00:01.00/);
  await page.getByRole('slider', { name: 'Playhead within the trimmed clip' }).fill('0.5');
  assert.match(await page.locator('.transport-bar').innerText(), /^00:00.50/);
- await page.locator('.crop-grid label').filter({ hasText: 'Left' }).locator('input').fill('320');
+ // The inspector is tabbed: crop inputs only exist on the Crop tab.
+ await page.getByRole('tab', { name: 'Crop', exact: true }).click();
+ await page.getByLabel('Crop Left', { exact: true }).fill('320');
  await page.waitForFunction(() => {
    const c = document.querySelector('canvas'); const data = c.getContext('2d').getImageData(c.width / 2, c.height / 2, 1, 1).data;
    return data[0] === 0 && data[1] === 0 && data[2] === 0;
  });
- await page.locator('.crop-grid label').filter({ hasText: 'Left' }).locator('input').fill('0');
+ await page.getByLabel('Crop Left', { exact: true }).fill('0');
  // Compositor and envelopes use the same functions as preview/export, with real canvas pixels.
  const compositor = await page.evaluate(async () => {
    const { renderFrame, audioGain, fadeCurve } = await import('/src/playback/compositor.ts');
